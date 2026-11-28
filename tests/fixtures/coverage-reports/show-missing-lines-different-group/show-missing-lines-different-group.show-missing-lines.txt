@@ -1,0 +1,7 @@
+Filename                      Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+src/lib.rs                         11                 3    72.73%           3                 1    66.67%           5                 1    80.00%           0                 0         -
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                              11                 3    72.73%           3                 1    66.67%           5                 1    80.00%           0                 0         -
+Uncovered Lines (per instantiation):
+src/lib.rs:6 in show_missing_lines_different_group::shared::dead
