@@ -12,9 +12,17 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+- Add `--coverage-watermark` option to set the coverage color thresholds of the html report.
+
 - Fix `--show-missing-lines` and `--fail-uncovered-lines` under-reporting lines that are missed by one instantiation of a generic or derive but covered by a sibling. Adds an `Uncovered Lines (per instantiation):` section to the output. ([#404](https://github.com/taiki-e/cargo-llvm-cov/issues/404))
 
   Compatibility Note: `--fail-uncovered-lines <N>` may now fail in cases that previously passed, since the new count matches `llvm-cov report`'s file-summary Missed Lines.
+
+## [0.9.2] - 2026-11-20
+
+- Add support for `@argfile` arguments ([#533](https://github.com/taiki-e/cargo-llvm-cov/pull/533), thanks @davidkna)
+
+- Remove dependency on `fs-err`.
 
 ## [0.9.1] - 2026-09-06
 
@@ -843,7 +851,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 Initial release
 
-[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.8.6...v0.8.7
