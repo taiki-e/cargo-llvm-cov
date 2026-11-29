@@ -142,6 +142,16 @@ OPTIONS:
         --show-instantiations
             Show instantiations in report
 
+        --include-examples
+            Remove `examples` directories from the default coverage exclusions
+
+        --coverage-watermark <HIGH,LOW>
+            Set the coverage watermarks (percentages) used for the colors of the html report
+
+            Regions with coverage of at least HIGH percent are shown in green, at least LOW
+            percent in yellow, and the rest in red. This flag can only be used together with
+            --html or --open and requires LLVM 15+ (Rust 1.65+).
+
         --no-cfg-coverage
             Unset cfg(coverage), which is enabled when code is built using cargo-llvm-cov
 
@@ -503,6 +513,8 @@ cargo build # Build rust binaries with instrumentation.
 cargo llvm-cov report --lcov # Generate report without tests.
 ```
 
+To include additional instrumented binaries in the report, pass `--object <PATH>` to `cargo llvm-cov report` once per binary.
+
 > [!CAUTION]
 > cargo-llvm-cov subcommands other than `report` and `clean` may not work correctly in the context where environment variables are set by `show-env`; consider using normal `cargo`/`cargo-nextest`/etc. commands.
 
@@ -553,13 +565,14 @@ By default, [vendored sources](https://doc.rust-lang.org/cargo/commands/cargo-ve
 ```text
 {SEPARATOR}rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+){SEPARATOR}
 ^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests|examples|benches){SEPARATOR}
-^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests.rs|[0-9a-zA-Z_-]+[_-]tests.rs)$
+^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$
 ^{TARGET_DIR}($|{SEPARATOR})
 ^{CARGO_HOME}{SEPARATOR}(registry|git){SEPARATOR}
 ^{RUSTUP_HOME}{SEPARATOR}toolchains($|{SEPARATOR})
 ```
 
-You can use `--no-default-ignore-filename-regex` to disable default exclude setting.
+Use `--include-examples` to remove `examples` from the directory pattern above.
+Use `--no-default-ignore-filename-regex` to disable the default filename exclusions.
 
 ### Exclude code from coverage
 

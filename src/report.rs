@@ -264,19 +264,14 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 if let (Some(stem), Some(parent)) = (p.file_stem(), p.parent()) {
                     if parent.starts_with(&build_dir) {
                         if p.is_dir() && p.file_name().is_some_and(|f| f == "out") {
-                            let is_v2_layout = parent.join("fingerprint").exists();
-                            if is_v2_layout {
-                                // In the v2 layout, the `<target>/debug/$build-unit/out` dir is a
-                                // generic directory that may be the $OUT_DIR for build script
-                                // execution units or the compilation output.
-                                // We check this by seeing if a `run` directory is present which
-                                // indicates this is a build script run
-                                if parent.join("run").exists() {
-                                    return false;
-                                }
-                            } else {
+                            if !is_v2_layout_unit_dir(parent, build_dir.as_std_path()) {
                                 // In the v1 layout, `out` is always the build script $OUT_DIR
                                 // which we don't care about.
+                                return false;
+                            }
+                            // In the v2 layout, `out` is generic. A `run` dir marks the
+                            // build script execution unit.
+                            if parent.join("run").exists() {
                                 return false;
                             }
                         }
@@ -328,7 +323,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         {
             return false;
         }
-        // Using std::fs instead of fs-err is okay here since we ignore error contents
+        // Using std::fs instead of crate::fs is okay here since we ignore error contents
         #[allow(clippy::disallowed_methods)]
         let Ok(metadata) = std::fs::metadata(f) else {
             return false;
@@ -381,15 +376,16 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         }
         target_dir.push("target");
         let archive_file = cx.args.nextest_archive_file.as_ref().unwrap();
-        let file = fs::File::open(archive_file)?; // TODO: Buffering?
-        let decoder = ruzstd::decoding::StreamingDecoder::new(file)?;
+        let file = fs::open(archive_file)?; // TODO: Buffering?
+        let read_error = || format!("failed to read from file `{archive_file}`");
+        let decoder = ruzstd::decoding::StreamingDecoder::new(file).with_context(read_error)?;
         let mut archive = Archive::new(decoder);
         let mut binaries_metadata = vec![];
-        for entry in archive.entries()? {
-            let mut entry = entry?;
+        for entry in archive.entries().with_context(read_error)? {
+            let mut entry = entry.with_context(read_error)?;
             let path = entry.path()?;
             if path.ends_with("target/nextest/binaries-metadata.json") {
-                entry.read_to_end(&mut binaries_metadata)?;
+                entry.read_to_end(&mut binaries_metadata).with_context(read_error)?;
                 break;
             }
         }
@@ -556,6 +552,8 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     };
     collect_ui_test_target_dir(ui_test_target_dir)?;
 
+    files.extend(cx.args.report.object.iter().map(|path| path.as_os_str().to_owned()));
+
     // This sort is necessary to make the result of `llvm-cov show` match between macOS and Linux.
     files.sort_unstable();
 
@@ -567,6 +565,13 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         );
     }
     Ok(files)
+}
+
+/// Returns `true` when `unit_dir` is a v2 build-dir layout unit dir,
+/// `build/<unit>/<hash>`. Path shape, not the `fingerprint` sibling, since
+/// nextest archives extract `out` dirs without it.
+fn is_v2_layout_unit_dir(unit_dir: &Path, build_dir: &Path) -> bool {
+    unit_dir.parent().and_then(Path::parent) == Some(build_dir)
 }
 
 fn pkg_hash_re(cx: &Context) -> Result<RegexVec> {
@@ -729,6 +734,12 @@ impl ReportFormat {
                 {
                     // -show-mcdc requires LLVM 18+
                     cmd.arg("-show-mcdc");
+                }
+                // -coverage-watermark only affects the coloring of the html report.
+                if self == Self::Html {
+                    if let Some(coverage_watermark) = &cx.args.report.coverage_watermark {
+                        cmd.arg(format!("-coverage-watermark={coverage_watermark}"));
+                    }
                 }
                 let mut demangler = OsString::from("-Xdemangler=");
                 demangler.push(&cx.current_exe);
@@ -932,14 +943,21 @@ fn ignore_filename_regex(cx: &Context, object_files: &[OsString]) -> Result<Opti
         if cx.args.dep_coverage.is_empty() {
             // TODO: Should we use the actual target path instead of using `tests|examples|benches`?
             //       We may have a directory like tests/support, so maybe we need both?
+            let dirs = if cx.args.report.include_examples {
+                "tests|benches"
+            } else {
+                "tests|examples|benches"
+            };
+            let rustc_version = r"([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+)";
+            let test_file = r"(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)";
             if cx.args.remap_path_prefix {
                 out.push(format!(
-                    r"(^|{SEPARATOR})(rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+)|tests|examples|benches){SEPARATOR}|{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$"
+                    r"(^|{SEPARATOR})(rustc{SEPARATOR}{rustc_version}{SEPARATOR}|({dirs}){SEPARATOR}|{test_file}$)"
                 ));
             } else {
+                let workspace_root = regex::escape(cx.ws.metadata.workspace_root.as_str());
                 out.push(format!(
-                    r"{SEPARATOR}rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+){SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(tests|examples|benches){SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$",
-                    workspace_root = regex::escape(cx.ws.metadata.workspace_root.as_str())
+                    r"{SEPARATOR}rustc{SEPARATOR}{rustc_version}{SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(({dirs}){SEPARATOR}|{test_file}$)"
                 ));
             }
             out.push_abs_path(&cx.ws.target_dir);
@@ -1070,6 +1088,8 @@ fn resolve_excluded_paths(cx: &Context) -> Vec<Utf8PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use cargo_llvm_cov::json::UncoveredLines;
 
     #[test]
@@ -1092,6 +1112,31 @@ mod tests {
         m.get_mut("f").unwrap().extend_from_slice(&[3, 5, 7, 8]);
         super::show_missing_lines(&mut o, &m).unwrap();
         assert_eq!(str::from_utf8(&o).unwrap(), "Uncovered Lines:\nf: 1-3, 5, 7-8\n");
+    }
+
+    #[test]
+    fn v2_layout_unit_dir() {
+        let build_dir = Path::new("target/debug/build");
+        // v2 unit dirs are two components below `build/`.
+        assert!(super::is_v2_layout_unit_dir(
+            Path::new("target/debug/build/repro/abc123"),
+            build_dir
+        ));
+        // v1 build-script dirs are one component below `build/`.
+        assert!(!super::is_v2_layout_unit_dir(
+            Path::new("target/debug/build/repro-abc123"),
+            build_dir
+        ));
+        // Nested dirs inside a build-script $OUT_DIR are not unit dirs.
+        assert!(!super::is_v2_layout_unit_dir(
+            Path::new("target/debug/build/repro-abc123/out/nested"),
+            build_dir
+        ));
+        // Dirs outside `build/` are not unit dirs.
+        assert!(!super::is_v2_layout_unit_dir(
+            Path::new("target/debug/incremental/repro-abc123"),
+            build_dir
+        ));
     }
 
     #[test]
