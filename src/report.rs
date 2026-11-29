@@ -125,7 +125,7 @@ pub(crate) fn generate(cx: &Context) -> Result<()> {
                 uncovered_files.as_ref().unwrap().iter().fold(0_u64, |uncovered, (_, file)| {
                     uncovered
                         + file.whole_file_missed.len() as u64
-                        + file.per_instantiation_missed.len() as u64
+                        + file.per_function_missed.len() as u64
                 });
 
             if uncovered > fail_uncovered_lines {
@@ -164,8 +164,7 @@ fn show_missing_lines(
     uncovered_files: &cargo_llvm_cov::json::UncoveredLines,
 ) -> Result<()> {
     let has_whole_file = uncovered_files.values().any(|f| !f.whole_file_missed.is_empty());
-    let has_per_instantiation =
-        uncovered_files.values().any(|f| !f.per_instantiation_missed.is_empty());
+    let has_per_function = uncovered_files.values().any(|f| !f.per_function_missed.is_empty());
     if has_whole_file {
         writeln!(out, "Uncovered Lines:")?;
         for (file, info) in uncovered_files {
@@ -191,13 +190,13 @@ fn show_missing_lines(
             writeln!(out)?;
         }
     }
-    if has_per_instantiation {
+    if has_per_function {
         if has_whole_file {
             writeln!(out)?;
         }
-        writeln!(out, "Uncovered Lines (per instantiation):")?;
+        writeln!(out, "Uncovered Lines (per function):")?;
         for (file, info) in uncovered_files {
-            for entry in &info.per_instantiation_missed {
+            for entry in &info.per_function_missed {
                 for name in &entry.function_names {
                     writeln!(out, "{file}:{} in {:#}", entry.line, rustc_demangle::demangle(name))?;
                 }
@@ -1116,7 +1115,7 @@ fn resolve_excluded_paths(cx: &Context) -> Vec<Utf8PathBuf> {
 mod tests {
     use std::path::Path;
 
-    use cargo_llvm_cov::json::{PerInstantiationLine, UncoveredFile, UncoveredLines};
+    use cargo_llvm_cov::json::{PerFunctionLine, UncoveredFile, UncoveredLines};
 
     #[test]
     fn show_missing_lines() {
@@ -1141,11 +1140,11 @@ mod tests {
     }
 
     #[test]
-    fn show_missing_lines_per_instantiation() {
+    fn show_missing_lines_per_function() {
         let mut m = UncoveredLines::new();
         m.insert("f".to_owned(), UncoveredFile {
             whole_file_missed: vec![],
-            per_instantiation_missed: vec![PerInstantiationLine {
+            per_function_missed: vec![PerFunctionLine {
                 line: 4,
                 function_names: vec!["_ZN4demo3fooE".to_owned(), "_ZN4demo3barE".to_owned()],
             }],
@@ -1155,7 +1154,7 @@ mod tests {
         super::show_missing_lines(&mut o, &m).unwrap();
         assert_eq!(
             str::from_utf8(&o).unwrap(),
-            "Uncovered Lines (per instantiation):\nf:4 in demo::foo\nf:4 in demo::bar\n"
+            "Uncovered Lines (per function):\nf:4 in demo::foo\nf:4 in demo::bar\n"
         );
 
         o.clear();
@@ -1163,7 +1162,7 @@ mod tests {
         super::show_missing_lines(&mut o, &m).unwrap();
         assert_eq!(
             str::from_utf8(&o).unwrap(),
-            "Uncovered Lines:\nf: 1-3\n\nUncovered Lines (per instantiation):\nf:4 in demo::foo\nf:4 in demo::bar\n"
+            "Uncovered Lines:\nf: 1-3\n\nUncovered Lines (per function):\nf:4 in demo::foo\nf:4 in demo::bar\n"
         );
     }
 

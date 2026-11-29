@@ -146,22 +146,22 @@ impl CodeCovJsonExport {
 /// A source line that is missed by every function in an InstantiationGroup but
 /// covered by some function in another group in the same file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PerInstantiationLine {
+pub struct PerFunctionLine {
     pub line: u64,
     /// Mangled function names responsible for the missed line. The report layer
     /// formats them via `rustc_demangle`.
     pub function_names: Vec<String>,
 }
 
-/// Per-file uncovered lines, split into whole-file and per-instantiation cases
-/// to mirror `llvm-cov report`'s file-summary accounting across InstantiationGroups.
+/// Per-file uncovered lines, split into whole-file and per-function cases
+/// to follow `llvm-cov report`'s file-summary accounting across InstantiationGroups.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UncoveredFile {
     /// Lines for which no function in the file has any covered region.
     pub whole_file_missed: Vec<u64>,
     /// Lines covered by some function in the file but by no function in the
     /// InstantiationGroup of the functions that miss them.
-    pub per_instantiation_missed: Vec<PerInstantiationLine>,
+    pub per_function_missed: Vec<PerFunctionLine>,
 }
 
 /// Files -> uncovered info.
@@ -254,8 +254,8 @@ impl LlvmCovJsonExport {
     /// reports no missed line in that case.
     ///
     /// Output partition: a missed line L is "whole-file" if no function anywhere in
-    /// the file covers L; otherwise it is "per-instantiation" (the file is covered
-    /// elsewhere, but specific instantiations contribute the miss).
+    /// the file covers L; otherwise it is "per-function" (the file is covered
+    /// elsewhere, but specific functions contribute the miss).
     #[must_use]
     pub fn get_uncovered_lines(&self, ignore_filename_regex: Option<&str>) -> UncoveredLines {
         let re = ignore_filename_regex.map(|s| Regex::new(s).unwrap());
@@ -338,14 +338,14 @@ impl LlvmCovJsonExport {
                     names.sort();
                     names.dedup();
                     uncovered_file
-                        .per_instantiation_missed
-                        .push(PerInstantiationLine { line, function_names: names });
+                        .per_function_missed
+                        .push(PerFunctionLine { line, function_names: names });
                 } else {
                     uncovered_file.whole_file_missed.push(line);
                 }
             }
             if !uncovered_file.whole_file_missed.is_empty()
-                || !uncovered_file.per_instantiation_missed.is_empty()
+                || !uncovered_file.per_function_missed.is_empty()
             {
                 result.insert(file_name, uncovered_file);
             }
@@ -746,7 +746,7 @@ mod tests {
         // Then make sure the file / line data matches the `llvm-cov report` output:
         let expected: UncoveredLines = vec![("src/lib.rs".to_owned(), UncoveredFile {
             whole_file_missed: vec![7, 8, 9],
-            per_instantiation_missed: vec![],
+            per_function_missed: vec![],
         })]
         .into_iter()
         .collect();
@@ -790,7 +790,7 @@ mod tests {
         // Then make sure the file / line data matches the `llvm-cov report` output:
         let expected: UncoveredLines = vec![("src/lib.rs".to_owned(), UncoveredFile {
             whole_file_missed: vec![15, 17],
-            per_instantiation_missed: vec![],
+            per_function_missed: vec![],
         })]
         .into_iter()
         .collect();
