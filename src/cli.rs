@@ -326,12 +326,7 @@ pub(crate) struct ReportOptions {
     pub(crate) no_default_ignore_filename_regex: bool,
     /// Show instantiations in report
     pub(crate) show_instantiations: bool,
-    /// Include source files in the `examples` directory in the report.
-    ///
-    /// By default, files under `tests`/`examples`/`benches` directories are
-    /// excluded from the report; this flag lifts the exclusion only for the
-    /// `examples` directory. Test entry files (`tests.rs`/`*_tests.rs`) are
-    /// always excluded.
+    /// Remove `examples` directories from the default coverage exclusions.
     pub(crate) include_examples: bool,
     /// Set the coverage watermarks (percentages, formatted as `HIGH,LOW`) for the html report.
     pub(crate) coverage_watermark: Option<String>,

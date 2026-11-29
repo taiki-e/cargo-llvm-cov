@@ -142,6 +142,9 @@ OPTIONS:
         --show-instantiations
             Show instantiations in report
 
+        --include-examples
+            Remove `examples` directories from the default coverage exclusions
+
         --coverage-watermark <HIGH,LOW>
             Set the coverage watermarks (percentages) used for the colors of the html report
 
@@ -562,13 +565,14 @@ By default, [vendored sources](https://doc.rust-lang.org/cargo/commands/cargo-ve
 ```text
 {SEPARATOR}rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+){SEPARATOR}
 ^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests|examples|benches){SEPARATOR}
-^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests.rs|[0-9a-zA-Z_-]+[_-]tests.rs)$
+^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$
 ^{TARGET_DIR}($|{SEPARATOR})
 ^{CARGO_HOME}{SEPARATOR}(registry|git){SEPARATOR}
 ^{RUSTUP_HOME}{SEPARATOR}toolchains($|{SEPARATOR})
 ```
 
-You can use `--no-default-ignore-filename-regex` to disable default exclude setting.
+Use `--include-examples` to remove `examples` from the directory pattern above.
+Use `--no-default-ignore-filename-regex` to disable the default filename exclusions.
 
 ### Exclude code from coverage
 
