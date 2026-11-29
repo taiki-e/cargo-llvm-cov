@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   tidy:
-    uses: taiki-e/github-actions/.github/workflows/tidy.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/tidy.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
     permissions:
       security-events: write # for github/codeql-action/*
     with:
@@ -40,20 +40,20 @@ jobs:
       docs: false
   codeql:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/codeql.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/codeql.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
     permissions:
       security-events: write # for github/codeql-action/*
     with:
       language: rust
   miri:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
   msrv:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
   release-dry-run:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
 
   test:
     needs: tidy
