@@ -135,6 +135,7 @@ fn show_missing_lines() {
     }
     for model in [
         "show-missing-lines-same-group-asymmetric",
+        "show-missing-lines-same-group-disjoint",
         "show-missing-lines-different-group",
         "show-missing-lines-intra-group-suppression",
     ] {

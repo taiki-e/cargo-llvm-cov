@@ -143,8 +143,8 @@ impl CodeCovJsonExport {
     }
 }
 
-/// A source line that is missed in a specific live instantiation but covered
-/// by some other function in the same file.
+/// A source line that is missed by every function in an InstantiationGroup but
+/// covered by some function in another group in the same file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerInstantiationLine {
     pub line: u64,
@@ -159,9 +159,8 @@ pub struct PerInstantiationLine {
 pub struct UncoveredFile {
     /// Lines for which no function in the file has any covered region.
     pub whole_file_missed: Vec<u64>,
-    /// Lines covered by some function in the file but missed in one or more
-    /// specific live instantiations (or in a dead instantiation that has no
-    /// live sibling in its group covering the line).
+    /// Lines covered by some function in the file but by no function in the
+    /// InstantiationGroup of the functions that miss them.
     pub per_instantiation_missed: Vec<PerInstantiationLine>,
 }
 
@@ -235,23 +234,24 @@ impl LlvmCovJsonExport {
 
     /// Gets the list of uncovered lines of all files.
     ///
-    /// Mirrors `llvm-cov report`'s file-summary line accounting, which is computed
+    /// Follows `llvm-cov report`'s file-summary line accounting, which is computed
     /// per InstantiationGroup (functions sharing a source location, e.g. multiple
     /// instantiations of one generic) and then summed across groups. See
     /// `llvm/tools/llvm-cov/CoverageSummaryInfo.cpp`
     /// `sumRegions` and `FunctionCoverageSummary::get(Group, Summaries)`, and
     /// `llvm/lib/ProfileData/Coverage/CoverageMapping.cpp` `FunctionInstantiationSetCollector`.
     ///
-    /// Rule, per function F (only `kind == 0` Code regions are considered, matching
-    /// LLVM's `sumRegions` filter):
+    /// Rule, per function F (only `kind == 0` Code regions are considered):
     /// - `func_lines(F)` = lines touched by some Code region in F.
     /// - `func_covered(F)` = lines L where some Code region in F has `count > 0`.
-    /// - `func_missed(F)` = `func_lines(F) - func_covered(F)`.
     /// - Group F into `(file, (first_region.line_start, first_region.column_start))`.
-    /// - For each L in `func_missed(F)`:
-    ///   - If F is live (`F.count > 0`): always emit `(L, F.name)`.
-    ///   - If F is dead (`F.count == 0`): emit `(L, F.name)` only if no live function
-    ///     in the same group has a covering region at L.
+    /// - For each L in `func_lines(F)` that no function in F's group covers, emit
+    ///   `(L, F.name)`.
+    ///
+    /// LLVM merges a group by taking the maximum covered-line count and the maximum
+    /// line count over its instantiations, so it counts a group as missing lines
+    /// when its instantiations each miss lines that another one covers; this rule
+    /// reports no missed line in that case.
     ///
     /// Output partition: a missed line L is "whole-file" if no function anywhere in
     /// the file covers L; otherwise it is "per-instantiation" (the file is covered
@@ -262,7 +262,7 @@ impl LlvmCovJsonExport {
 
         // (file, group_key) -> functions in that InstantiationGroup. group_key =
         // (first_region.line_start, first_region.column_start), matching LLVM's
-        // FunctionInstantiationSetCollector (CoverageMapping.cpp:1149).
+        // FunctionInstantiationSetCollector.
         let mut groups: BTreeMap<(String, (u64, u64)), Vec<GroupedFunction>> = BTreeMap::new();
         let mut covered_anywhere: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
 
@@ -285,7 +285,7 @@ impl LlvmCovJsonExport {
                 let mut lines = BTreeSet::new();
                 let mut covered = BTreeSet::new();
                 for region in &function.regions {
-                    if region.kind() != 0 {
+                    if !region.is_code_region() {
                         continue;
                     }
                     for line in RegionLocation::from(region).lines() {
@@ -302,7 +302,6 @@ impl LlvmCovJsonExport {
                 covered_anywhere.entry(file_name.clone()).or_default().extend(&covered);
 
                 groups.entry((file_name.clone(), group_key)).or_default().push(GroupedFunction {
-                    count: function.count,
                     name: function.name.clone(),
                     lines,
                     covered,
@@ -314,24 +313,17 @@ impl LlvmCovJsonExport {
         let mut all_missed: BTreeMap<String, BTreeMap<u64, Vec<String>>> = BTreeMap::new();
 
         for ((file_name, _group_key), instances) in &groups {
-            let mut group_live_covered: BTreeSet<u64> = BTreeSet::new();
-            for f in instances {
-                if f.count > 0 {
-                    group_live_covered.extend(&f.covered);
-                }
-            }
+            let group_covered: BTreeSet<u64> =
+                instances.iter().flat_map(|f| &f.covered).copied().collect();
 
             for f in instances {
-                for line in f.lines.difference(&f.covered) {
-                    let suppressed = f.count == 0 && group_live_covered.contains(line);
-                    if !suppressed {
-                        all_missed
-                            .entry(file_name.clone())
-                            .or_default()
-                            .entry(*line)
-                            .or_default()
-                            .push(f.name.clone());
-                    }
+                for line in f.lines.difference(&group_covered) {
+                    all_missed
+                        .entry(file_name.clone())
+                        .or_default()
+                        .entry(*line)
+                        .or_default()
+                        .push(f.name.clone());
                 }
             }
         }
@@ -540,6 +532,11 @@ impl Region {
     fn kind(&self) -> u64 {
         self.7
     }
+    /// Whether this is a `CounterMappingRegion::CodeRegion` (kind 0), as opposed to an expansion,
+    /// skipped, or gap region.
+    fn is_code_region(&self) -> bool {
+        self.kind() == 0
+    }
 }
 
 impl fmt::Debug for Region {
@@ -586,7 +583,6 @@ impl RegionLocation {
 /// One function's contribution to its InstantiationGroup, with kind=0 region
 /// data pre-expanded into per-line sets.
 struct GroupedFunction {
-    count: u64,
     name: String,
     lines: BTreeSet<u64>,
     covered: BTreeSet<u64>,
@@ -802,8 +798,8 @@ mod tests {
         // 1) line 11 has a serde macro which expands to multiple functions; some of those were
         //    covered, which should be presented as a "covered" 11th line.
         // 2) only the last function with missing lines were reported, so 15 and 17 was missing.
-        // The group-aware rule preserves this: dead instances at line 11 are grouped with
-        // the live RelationDict at the same (line, col) and suppressed by it.
+        // The dead instances at line 11 share an InstantiationGroup with the live RelationDict
+        // (same line and column), whose coverage of the line suppresses them.
         assert_eq!(uncovered_lines, expected);
     }
 }

@@ -3,6 +3,3 @@ Filename                      Regions    Missed Regions     Cover   Functions  M
 src/lib.rs                         19                 0   100.00%           3                 0   100.00%          13                 0   100.00%           0                 0         -
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 TOTAL                              19                 0   100.00%           3                 0   100.00%          13                 0   100.00%           0                 0         -
-Uncovered Lines (per instantiation):
-src/lib.rs:6 in show_missing_lines_same_group_asymmetric::classify::<f32>
-src/lib.rs:7 in show_missing_lines_same_group_asymmetric::classify::<f32>
