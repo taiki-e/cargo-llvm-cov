@@ -174,6 +174,12 @@ impl ProcessBuilder {
         Ok(output)
     }
 
+    /// Reads stdout for a best-effort probe without recording a failure exit code.
+    pub(crate) fn read_optional(&self) -> Option<String> {
+        assert!(!self.stdout_to_stderr);
+        self.build().stderr_null().read().ok()
+    }
+
     fn build(&self) -> duct::Expression {
         let mut cmd = duct::cmd(&*self.program, &self.args);
 
