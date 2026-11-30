@@ -237,42 +237,42 @@ fn merge_profraw(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn object_files(cx: &Context) -> Result<Vec<OsString>> {
-    #[derive(Debug, Deserialize)]
-    #[serde(rename_all = "kebab-case")]
-    struct BinariesMetadata {
-        rust_build_meta: RustBuildMeta,
-        rust_binaries: HashMap<String, Binary>,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct BinariesMetadata {
+    rust_build_meta: RustBuildMeta,
+    rust_binaries: HashMap<String, Binary>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct RustBuildMeta {
+    base_output_directories: Vec<String>,
+    #[serde(default)]
+    non_test_binaries: HashMap<String, Vec<Binary>>,
+}
+#[derive(Debug, Deserialize)]
+struct Binary {
+    #[serde(alias = "binary-path")]
+    path: String,
+}
+impl BinariesMetadata {
+    fn unit_outputs(&self) -> BTreeSet<PathBuf> {
+        // Nextest records absolute test paths and relative non-test paths. Index their
+        // build/<unit>/<hash>/out directories independently of the extraction root.
+        self.rust_binaries
+            .values()
+            .chain(self.rust_build_meta.non_test_binaries.values().flatten())
+            .filter_map(|bin| {
+                let path = bin.path.replace('\\', "/");
+                let out = Path::new(&path).parent()?;
+                let build = out.ancestors().nth(3)?;
+                build.ends_with("build").then(|| out.strip_prefix(build).unwrap().to_owned())
+            })
+            .collect()
     }
-    #[derive(Debug, Deserialize)]
-    #[serde(rename_all = "kebab-case")]
-    struct RustBuildMeta {
-        base_output_directories: Vec<String>,
-        #[serde(default)]
-        non_test_binaries: HashMap<String, Vec<Binary>>,
-    }
-    #[derive(Debug, Deserialize)]
-    struct Binary {
-        #[serde(alias = "binary-path")]
-        path: String,
-    }
-    impl BinariesMetadata {
-        fn unit_outputs(&self) -> BTreeSet<PathBuf> {
-            // Nextest records absolute test paths and relative non-test paths. Index their
-            // build/<unit>/<hash>/out directories independently of the extraction root.
-            self.rust_binaries
-                .values()
-                .chain(self.rust_build_meta.non_test_binaries.values().flatten())
-                .filter_map(|bin| {
-                    let path = bin.path.replace('\\', "/");
-                    let out = Path::new(&path).parent()?;
-                    let build = out.ancestors().nth(3)?;
-                    build.ends_with("build").then(|| out.strip_prefix(build).unwrap().to_owned())
-                })
-                .collect()
-        }
-    }
+}
 
+fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     fn walk_target_dir<'a>(
         cx: &'a Context,
         build_script_v1_layout_re: &'a RegexVec,
