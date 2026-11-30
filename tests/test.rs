@@ -580,6 +580,25 @@ fn show_env() {
 
 #[test]
 fn invalid_arg() {
+    for value in [
+        "",
+        "70",
+        "70,",
+        ",0",
+        "70,40,0",
+        "nan,nan",
+        "100,inf",
+        "101,40",
+        "70,-1",
+        "40,70",
+        "70,70",
+        "70.00000001,70",
+    ] {
+        cargo_llvm_cov("test")
+            .args(["--html", "--coverage-watermark", value])
+            .assert_failure()
+            .stderr_contains("invalid --coverage-watermark value");
+    }
     for subcommand in
         ["", "test", "run", "report", "clean", "show-env", "nextest", "nextest-archive"]
     {
@@ -719,6 +738,21 @@ fn invalid_arg_no_passthrough() {
             .assert_failure()
             .stderr_contains("unexpected argument \"c\"");
     }
+}
+
+#[test]
+fn invalid_cargo_profile() {
+    let project = test_project("real1");
+    for (subcommand, option) in [("test", "--profile"), ("nextest", "--cargo-profile")] {
+        for name in ["", ".", "dir/profile"] {
+            cargo_llvm_cov(subcommand)
+                .args([option, name])
+                .current_dir(&project)
+                .assert_failure()
+                .stderr_contains("invalid Cargo profile name");
+        }
+    }
+    assert!(!project.path().join("target").exists());
 }
 
 #[test]

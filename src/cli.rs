@@ -377,7 +377,7 @@ impl ReportOptions {
                 specific_flag("--no-report", subcommand, &["test", "run", "nextest", ""])?;
             }
         }
-        if self.coverage_watermark.is_some() {
+        if let Some(watermark) = &self.coverage_watermark {
             let flag = "--coverage-watermark";
             if subcommands_without_report {
                 specific_flag(flag, subcommand, &["report", "test", "run", "nextest", ""])?;
@@ -387,6 +387,17 @@ impl ReportOptions {
             }
             if !self.html && !self.open {
                 requires(flag, &["--html", "--open"])?;
+            }
+            // llvm-cov stores both percentages as floats before comparing them.
+            let bounds = watermark.split_once(',').and_then(|(high, low)| {
+                let high = high.trim_ascii_start().parse::<f32>().ok()?;
+                let low = low.trim_ascii_start().parse::<f32>().ok()?;
+                Some((high, low))
+            });
+            if !bounds.is_some_and(|(high, low)| 0.0 <= low && low < high && high <= 100.0) {
+                bail!(
+                    "invalid {flag} value {watermark:?}, expected HIGH,LOW with 0 <= LOW < HIGH <= 100"
+                );
             }
         }
         if subcommands_without_report || self.no_report {
@@ -1494,6 +1505,13 @@ impl Args {
                 if nextest_archive_file.is_some() {
                     specific_flag("--nextest-archive-file", subcommand, &["report"])?;
                 }
+            }
+        }
+        if let Some(name) = &cargo_profile {
+            // Custom profile names also become directory names during cleanup.
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            {
+                bail!("invalid Cargo profile name {name:?}");
             }
         }
         // TODO: check more
