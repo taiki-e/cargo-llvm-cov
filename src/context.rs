@@ -318,6 +318,10 @@ impl Context {
             Some(p) => p,
         }
     }
+
+    pub(crate) fn target_dir_name(&self) -> Option<&str> {
+        self.args.target.as_ref().map(|_| self.ws.target_for_config.triple())
+    }
 }
 
 pub(crate) struct WorkspaceMembers {

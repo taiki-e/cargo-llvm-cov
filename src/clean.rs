@@ -79,7 +79,7 @@ pub(crate) fn clean_partial(cx: &Context) -> Result<()> {
     let profile = cx.profile_dir_name();
     for dir in [Some(&cx.ws.target_dir), cx.ws.build_dir.as_ref()].into_iter().flatten() {
         let mut profile_dirs = vec![dir.join(profile)];
-        if let Some(target) = &cx.args.target {
+        if let Some(target) = cx.target_dir_name() {
             profile_dirs.push(dir.join(target).join(profile));
         }
         for profile_dir in profile_dirs {

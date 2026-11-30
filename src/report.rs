@@ -459,7 +459,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     };
     // Check both host and target because proc-macro and build script are built for host.
     // https://doc.rust-lang.org/nightly/cargo/reference/build-cache.html
-    if let Some(target) = &cx.args.target {
+    if let Some(target) = cx.target_dir_name() {
         let mut target_dir = target_dir.clone();
         let mut build_dir = build_dir.clone();
         target_dir.push(target);
@@ -527,7 +527,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         Ok(())
     };
     // Check both host and target because proc-macro and build script are built for host.
-    if let Some(target) = &cx.args.target {
+    if let Some(target) = cx.target_dir_name() {
         let mut trybuild_target_dir = trybuild_target_dir.clone();
         trybuild_target_dir.push(target);
         collect_trybuild_target_dir(trybuild_target_dir)?;
