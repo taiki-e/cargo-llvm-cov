@@ -1,5 +1,7 @@
 target
 vendor
+Cargo.lock
+!/Cargo.lock
 mutants.out*
 
 # nextest-archive file
