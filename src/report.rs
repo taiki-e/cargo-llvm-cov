@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     ffi::{OsStr, OsString},
     io::{self, BufRead as _, BufWriter, Read as _, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -238,11 +238,47 @@ fn merge_profraw(cx: &Context) -> Result<()> {
 }
 
 fn object_files(cx: &Context) -> Result<Vec<OsString>> {
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct BinariesMetadata {
+        rust_build_meta: RustBuildMeta,
+        rust_binaries: HashMap<String, Binary>,
+    }
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct RustBuildMeta {
+        base_output_directories: Vec<String>,
+        #[serde(default)]
+        non_test_binaries: HashMap<String, Vec<Binary>>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Binary {
+        #[serde(alias = "binary-path")]
+        path: String,
+    }
+    impl BinariesMetadata {
+        fn unit_outputs(&self) -> BTreeSet<PathBuf> {
+            // Nextest records absolute test paths and relative non-test paths. Index their
+            // build/<unit>/<hash>/out directories independently of the extraction root.
+            self.rust_binaries
+                .values()
+                .chain(self.rust_build_meta.non_test_binaries.values().flatten())
+                .filter_map(|bin| {
+                    let path = bin.path.replace('\\', "/");
+                    let out = Path::new(&path).parent()?;
+                    let build = out.ancestors().nth(3)?;
+                    build.ends_with("build").then(|| out.strip_prefix(build).unwrap().to_owned())
+                })
+                .collect()
+        }
+    }
+
     fn walk_target_dir<'a>(
         cx: &'a Context,
         build_script_v1_layout_re: &'a RegexVec,
         build_script_v2_layout_re: &'a RegexVec,
         target_dir: &Utf8Path,
+        archive_outputs: Option<&'a BTreeSet<PathBuf>>,
     ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
         let build_dir = target_dir.join("build"); // <target>/{debug,release}/build
         WalkDir::new(target_dir)
@@ -272,6 +308,12 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                             // In the v2 layout, `out` is generic. A `run` dir marks the
                             // build script execution unit.
                             if parent.join("run").exists() {
+                                return false;
+                            }
+                            if archive_outputs.is_some_and(|outputs| {
+                                !outputs.contains(p.strip_prefix(&build_dir).unwrap())
+                                    && !has_compiler_dep_info(parent)
+                            }) {
                                 return false;
                             }
                         }
@@ -304,6 +346,12 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 true
             })
             .filter_map(Result::ok)
+    }
+    // A local build may add compiled units to an extracted archive. Cargo writes a
+    // dep-info fingerprint for these units even when nextest has no record of them.
+    fn has_compiler_dep_info(unit_dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(unit_dir.join("fingerprint")) else { return false };
+        entries.flatten().any(|e| e.file_name().as_encoded_bytes().starts_with(b"dep-"))
     }
     fn is_object(cx: &Context, f: &Path) -> bool {
         let ext = f.extension().unwrap_or_default();
@@ -362,18 +410,9 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     let mut target_dir = cx.ws.target_dir.clone();
     let build_dir = cx.ws.build_dir.clone();
     let mut auto_detect_profile = false;
+    let mut archive_outputs = None;
     if cx.args.subcommand.read_nextest_archive() {
         // TODO: build-dir
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        struct BinariesMetadata {
-            rust_build_meta: RustBuildMeta,
-        }
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        struct RustBuildMeta {
-            base_output_directories: Vec<String>,
-        }
         target_dir.push("target");
         let archive_file = cx.args.nextest_archive_file.as_ref().unwrap();
         let file = fs::open(archive_file)?; // TODO: Buffering?
@@ -398,6 +437,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 if binaries_metadata.rust_build_meta.base_output_directories.len() == 1 =>
             {
                 target_dir.push(&binaries_metadata.rust_build_meta.base_output_directories[0]);
+                archive_outputs = Some(binaries_metadata.unit_outputs());
                 auto_detect_profile = true;
             }
             res => {
@@ -406,11 +446,15 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 );
             }
         }
+    } else if matches!(cx.args.subcommand, crate::cli::Subcommand::Report { .. }) {
+        // A manually extracted archive has the same metadata under the target dir.
+        archive_outputs = fs::open(target_dir.join("nextest/binaries-metadata.json"))
+            .ok()
+            .and_then(|file| serde_json::from_reader(io::BufReader::new(file)).ok())
+            .map(|meta: BinariesMetadata| meta.unit_outputs());
     }
 
-    let mut collect_target_dir = |mut target_dir: Utf8PathBuf,
-                                  mut build_dir: Option<Utf8PathBuf>|
-     -> Result<()> {
+    let mut collect_dir = |mut target_dir: Utf8PathBuf, mut build_dir: Option<Utf8PathBuf>| {
         if !auto_detect_profile {
             let profile = cx.profile_dir_name();
             target_dir.push(profile);
@@ -418,9 +462,13 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 build_dir.push(profile);
             }
         }
-        for f in
-            walk_target_dir(cx, &build_script_v1_layout_re, &build_script_v2_layout_re, &target_dir)
-        {
+        for f in walk_target_dir(
+            cx,
+            &build_script_v1_layout_re,
+            &build_script_v2_layout_re,
+            &target_dir,
+            archive_outputs.as_ref(),
+        ) {
             let f = f.path();
             if is_object(cx, f) {
                 if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
@@ -438,6 +486,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                     &build_script_v1_layout_re,
                     &build_script_v2_layout_re,
                     build_dir,
+                    None,
                 ) {
                     let f = f.path();
                     if is_object(cx, f) {
@@ -452,7 +501,6 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 searched_dir.push_str(build_dir.as_str());
             }
         }
-        Ok(())
     };
     // Check both host and target because proc-macro and build script are built for host.
     // https://doc.rust-lang.org/nightly/cargo/reference/build-cache.html
@@ -463,9 +511,9 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         if let Some(build_dir) = &mut build_dir {
             build_dir.push(target);
         }
-        collect_target_dir(target_dir, build_dir)?;
+        collect_dir(target_dir, build_dir);
     }
-    collect_target_dir(target_dir, build_dir)?;
+    collect_dir(target_dir, build_dir);
 
     if cx.args.doctests {
         for f in glob::glob(
@@ -505,6 +553,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                     &build_script_v1_layout_re,
                     &build_script_v2_layout_re,
                     &trybuild_target_dir,
+                    None,
                 ) {
                     let path = make_relative(cx, entry.path());
                     if let Some(file_stem) = fs::file_stem_recursive(path).unwrap().to_str() {
@@ -539,6 +588,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 &build_script_v1_layout_re,
                 &build_script_v2_layout_re,
                 &ui_test_target_dir,
+                None,
             ) {
                 let path = make_relative(cx, entry.path());
                 if is_object(cx, path) {

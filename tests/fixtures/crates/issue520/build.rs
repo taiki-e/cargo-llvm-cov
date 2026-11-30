@@ -1,10 +1,8 @@
-// Simulates an extracted build-script $OUT_DIR. The executable name matches
-// a package hash, the worst case for the object-file filters.
+// llvm-cov will reject these files if the object-file search enters $OUT_DIR.
 fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
-    let src = std::env::var("CARGO").unwrap();
-    let dst = std::path::Path::new(&out).join("issue520-deadbeef");
-    std::fs::copy(&src, &dst).unwrap();
+    let dst = std::path::Path::new(&out).join("issue520-deadbeef.exe");
+    std::fs::write(&dst, b"not-an-object").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
