@@ -643,8 +643,14 @@ fn parse_llvm_tool_version(output: &str) -> Option<&str> {
     None
 }
 
+fn llvm_release(version: &str) -> &str {
+    // rustc -vV omits the -rust-<release> suffix printed by its bundled tools.
+    version.split_once("-rust-").map_or(version, |(release, _)| release)
+}
+
 fn versions_match(rustc: &str, cov: &str, profdata: &str) -> bool {
-    rustc == cov && cov == profdata
+    let rustc = llvm_release(rustc);
+    rustc == llvm_release(cov) && rustc == llvm_release(profdata)
 }
 
 fn rustc_llvm_version(ws: &Workspace) -> Option<String> {
@@ -657,19 +663,19 @@ fn llvm_tool_version(cmd: &ProcessBuilder) -> Option<String> {
     parse_llvm_tool_version(&output).map(ToOwned::to_owned)
 }
 
-fn check_llvm_tool_versions(ws: &Workspace, cov: &Path, profdata: &Path) {
-    // rustc -vV omits the -rust-<release> suffix printed by its bundled tools.
-    fn release(version: &str) -> &str {
-        version.split_once("-rust-").map_or(version, |(release, _)| release)
-    }
-    let Some(rustc) = rustc_llvm_version(ws) else { return };
-    let cov = llvm_tool_version(&cmd!(cov, "--version"));
-    let profdata = llvm_tool_version(&cmd!(profdata, "--version")).or_else(|| {
+fn llvm_profdata_version(profdata: &Path) -> Option<String> {
+    llvm_tool_version(&cmd!(profdata, "--version")).or_else(|| {
         // Before LLVM 17, llvm-profdata only accepts --version on a subcommand.
         llvm_tool_version(&cmd!(profdata, "merge", "--version"))
-    });
+    })
+}
+
+fn check_llvm_tool_versions(ws: &Workspace, cov: &Path, profdata: &Path) {
+    let Some(rustc) = rustc_llvm_version(ws) else { return };
+    let cov = llvm_tool_version(&cmd!(cov, "--version"));
+    let profdata = llvm_profdata_version(profdata);
     let (cov, profdata) = (cov.as_deref(), profdata.as_deref());
-    if [cov, profdata].into_iter().flatten().all(|v| release(v) == release(&rustc)) {
+    if [cov, profdata].into_iter().flatten().all(|v| llvm_release(v) == llvm_release(&rustc)) {
         return;
     }
     let cov = cov.unwrap_or("unknown");
@@ -709,7 +715,7 @@ fn find_llvm_tools_in_path(ws: &Workspace) -> Option<(PathBuf, PathBuf)> {
         }
         return None;
     };
-    let Some(profdata_version) = llvm_tool_version(&cmd!("llvm-profdata", "--version")) else {
+    let Some(profdata_version) = llvm_profdata_version(Path::new("llvm-profdata")) else {
         if term::verbose() {
             info!("fallback to PATH LLVM tools rejected: failed to get llvm-profdata version");
         }
@@ -912,11 +918,17 @@ LLVM (http://llvm.org/):
     fn test_versions_match() {
         // Exact version match accepted
         assert!(versions_match("22.1.8", "22.1.8", "22.1.8"));
+        assert!(versions_match(
+            "23.1.5",
+            "23.1.5-rust-1.100.0-stable",
+            "23.1.5-rust-1.100.0-stable"
+        ));
 
         // Patch mismatch rejected
         assert!(!versions_match("22.1.8", "22.1.7", "22.1.8"));
         assert!(!versions_match("22.1.8", "22.1.8", "22.1.7"));
         assert!(!versions_match("22.1.7", "22.1.8", "22.1.8"));
+        assert!(!versions_match("23.1.5", "23.1.4-rust-1.100.0-stable", "23.1.5"));
 
         // Minor mismatch rejected
         assert!(!versions_match("22.1.8", "22.0.0", "22.0.0"));
