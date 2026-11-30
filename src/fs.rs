@@ -72,3 +72,48 @@ pub(crate) fn file_stem_recursive(path: &Path) -> Option<&OsStr> {
     }
     Some(file_name)
 }
+
+pub(crate) fn is_object(f: &Path, target_is_windows: bool) -> bool {
+    let ext = f.extension().unwrap_or_default();
+    // We check extension instead of using is_executable crate because it always return true on WSL:
+    // - https://github.com/taiki-e/cargo-llvm-cov/issues/316
+    // - https://github.com/taiki-e/cargo-llvm-cov/issues/342
+    if ext == "d"
+        || ext == "rlib"
+        || ext == "rmeta"
+        || f.ends_with(".cargo-lock")
+        || f.ends_with(".cargo-build-lock")
+    {
+        return false;
+    }
+    if target_is_windows && !(ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")) {
+        return false;
+    }
+    // Using std::fs instead of crate::fs is okay here since we ignore error contents
+    #[allow(clippy::disallowed_methods)]
+    let Ok(metadata) = std::fs::metadata(f) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    if target_is_windows {
+        true
+    } else {
+        #[cfg(unix)]
+        {
+            // This is useless on WSL, but check for others just in case.
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        true
+    }
+}
+
+// A local build may add compiled units to an extracted archive. Cargo writes a
+// dep-info fingerprint for these units even when nextest has no record of them.
+pub(crate) fn has_compiler_dep_info(unit_dir: &Path) -> bool {
+    let Ok(entries) = read_dir(unit_dir.join("fingerprint")) else { return false };
+    entries.flatten().any(|e| e.file_name().as_encoded_bytes().starts_with(b"dep-"))
+}

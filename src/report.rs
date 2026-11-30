@@ -312,7 +312,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                             }
                             if archive_outputs.is_some_and(|outputs| {
                                 !outputs.contains(p.strip_prefix(&build_dir).unwrap())
-                                    && !has_compiler_dep_info(parent)
+                                    && !fs::has_compiler_dep_info(parent)
                             }) {
                                 return false;
                             }
@@ -346,51 +346,6 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 true
             })
             .filter_map(Result::ok)
-    }
-    // A local build may add compiled units to an extracted archive. Cargo writes a
-    // dep-info fingerprint for these units even when nextest has no record of them.
-    fn has_compiler_dep_info(unit_dir: &Path) -> bool {
-        let Ok(entries) = fs::read_dir(unit_dir.join("fingerprint")) else { return false };
-        entries.flatten().any(|e| e.file_name().as_encoded_bytes().starts_with(b"dep-"))
-    }
-    fn is_object(cx: &Context, f: &Path) -> bool {
-        let ext = f.extension().unwrap_or_default();
-        // We check extension instead of using is_executable crate because it always return true on WSL:
-        // - https://github.com/taiki-e/cargo-llvm-cov/issues/316
-        // - https://github.com/taiki-e/cargo-llvm-cov/issues/342
-        if ext == "d"
-            || ext == "rlib"
-            || ext == "rmeta"
-            || f.ends_with(".cargo-lock")
-            || f.ends_with(".cargo-build-lock")
-        {
-            return false;
-        }
-        if cx.ws.target_is_windows
-            && !(ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll"))
-        {
-            return false;
-        }
-        // Using std::fs instead of crate::fs is okay here since we ignore error contents
-        #[allow(clippy::disallowed_methods)]
-        let Ok(metadata) = std::fs::metadata(f) else {
-            return false;
-        };
-        if !metadata.is_file() {
-            return false;
-        }
-        if cx.ws.target_is_windows {
-            true
-        } else {
-            #[cfg(unix)]
-            {
-                // This is useless on WSL, but check for others just in case.
-                use std::os::unix::fs::PermissionsExt as _;
-                metadata.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            true
-        }
     }
     /// Make the path relative if it's a descendent of the current working dir, otherwise just return
     /// the original path
@@ -470,7 +425,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
             archive_outputs.as_ref(),
         ) {
             let f = f.path();
-            if is_object(cx, f) {
+            if fs::is_object(f, cx.ws.target_is_windows) {
                 if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
                     if re.is_match(file_stem) {
                         files.push(make_relative(cx, f).to_owned().into_os_string());
@@ -489,7 +444,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                     None,
                 ) {
                     let f = f.path();
-                    if is_object(cx, f) {
+                    if fs::is_object(f, cx.ws.target_is_windows) {
                         if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
                             if re.is_match(file_stem) {
                                 files.push(make_relative(cx, f).to_owned().into_os_string());
@@ -523,7 +478,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         )?
         .filter_map(Result::ok)
         {
-            if is_object(cx, &f) {
+            if fs::is_object(&f, cx.ws.target_is_windows) {
                 files.push(make_relative(cx, &f).to_owned().into_os_string());
             }
         }
@@ -561,7 +516,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                             continue;
                         }
                     }
-                    if is_object(cx, path) {
+                    if fs::is_object(path, cx.ws.target_is_windows) {
                         files.push(path.to_owned().into_os_string());
                     }
                 }
@@ -591,7 +546,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 None,
             ) {
                 let path = make_relative(cx, entry.path());
-                if is_object(cx, path) {
+                if fs::is_object(path, cx.ws.target_is_windows) {
                     files.push(path.to_owned().into_os_string());
                 }
             }
