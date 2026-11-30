@@ -7,9 +7,9 @@ updates:
       - /tests/fixtures/crates/trybuild
       - /tests/fixtures/crates/ui_test
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
-      default-days: 14 # Note: Unless dependencies are pinned/locked, the effect is limited.
+      default-days: 14
     commit-message:
       prefix: ''
     labels: []
