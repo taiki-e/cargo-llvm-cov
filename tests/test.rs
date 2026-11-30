@@ -417,10 +417,11 @@ fn clean_ws() {
 }
 
 // https://github.com/taiki-e/cargo-llvm-cov/issues/536
-// 1.88 fixed bug in report generation, so the latest report is not the same as the old report.
-#[rustversion::attr(before(1.88), ignore)]
 #[test]
 fn clean_other_layout() {
+    if RUSTC_MINOR_VERSION < 88 {
+        return; // 1.88 changed report generation
+    }
     let model = "real1";
     let name = "clean_other_layout";
     let output_dir = fixtures_dir().join("coverage-reports").join(model);
