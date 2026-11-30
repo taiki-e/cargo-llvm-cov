@@ -125,13 +125,28 @@ impl Package {
 
 pub(crate) struct Target {
     pub(crate) name: Box<str>,
+    pub(crate) kind: TargetKind,
+    pub(crate) is_library: bool,
+}
+
+pub(crate) enum TargetKind {
+    Example,
+    CustomBuild,
+    Other,
 }
 
 impl Target {
     fn from_value(mut value: Value) -> ParseResult<Self> {
         let map = value.as_object_mut().ok_or("targets")?;
 
-        Ok(Self { name: map.remove_string("name")? })
+        let kind = match map.remove_array("kind")?.first().and_then(Value::as_str) {
+            Some("example") => TargetKind::Example,
+            Some("custom-build") => TargetKind::CustomBuild,
+            Some(_) => TargetKind::Other,
+            None => return Err("kind"),
+        };
+        let is_library = map.remove_array("crate_types")?.iter().any(|ty| ty != "bin");
+        Ok(Self { name: map.remove_string("name")?, kind, is_library })
     }
 }
 
