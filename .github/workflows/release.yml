@@ -21,7 +21,7 @@ concurrency:
 jobs:
   release:
     if: github.repository_owner == 'taiki-e'
-    uses: taiki-e/github-actions/.github/workflows/rust-release.yml@63d4af50905532855b660251f0e541c788f1fca4 # 2026.11.29
+    uses: taiki-e/github-actions/.github/workflows/rust-release.yml@6808e76c19fbe8a4a004d9b0d0e6fee429ed8f0a # 2026.12.1
     permissions:
       contents: write # for taiki-e/create-gh-release-action / taiki-e/upload-rust-binary-action
       id-token: write # for rust-lang/crates-io-auth-action / actions/attest
