@@ -26,6 +26,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 - Emit warning when incompatible LLVM tools versions set by `LLVM_COV`/`LLVM_PROFDATA` environment variables.
 
+- Commit `Cargo.lock` to the repository. ([#540](https://github.com/taiki-e/cargo-llvm-cov/pull/540))
+
 ## [0.9.2] - 2026-11-20
 
 - Add support for `@argfile` arguments ([#533](https://github.com/taiki-e/cargo-llvm-cov/pull/533), thanks @davidkna)
