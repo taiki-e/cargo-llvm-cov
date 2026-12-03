@@ -7,7 +7,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     ffi::{OsStr, OsString},
-    io::{self, BufRead as _, BufWriter, Read as _, Write as _},
+    io::{self, BufRead as _, BufWriter, Write as _},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -256,6 +256,26 @@ struct Binary {
     path: String,
 }
 impl BinariesMetadata {
+    fn from_archive(path: &str) -> Result<Self> {
+        let read_error = || format!("failed to read nextest archive `{path}`");
+        let decoder =
+            ruzstd::decoding::StreamingDecoder::new(fs::open(path)?).with_context(read_error)?;
+        for entry in Archive::new(decoder).entries().with_context(read_error)? {
+            let entry = entry.with_context(read_error)?;
+            if entry.path()?.ends_with("target/nextest/binaries-metadata.json") {
+                return serde_json::from_reader(io::BufReader::new(entry)).with_context(|| {
+                    format!("failed to parse binaries-metadata.json in nextest archive {path:?}")
+                });
+            }
+        }
+        bail!("not found binaries-metadata.json in nextest archive {path:?}");
+    }
+
+    fn read(root: &Utf8Path) -> Option<Self> {
+        let file = fs::open(root.join("nextest/binaries-metadata.json")).ok()?;
+        serde_json::from_reader(io::BufReader::new(file)).ok()
+    }
+
     fn unit_outputs(&self) -> BTreeSet<PathBuf> {
         // Nextest records absolute test paths and relative non-test paths. Index their
         // build/<unit>/<hash>/out directories independently of the extraction root.
@@ -362,113 +382,72 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     // environment variable, pass all compiled executables.
     // This is not the ideal way, but the way unstable book says it is cannot support them.
     // https://doc.rust-lang.org/nightly/rustc/instrument-coverage.html#tips-for-listing-the-binaries-automatically
-    let mut target_dir = cx.ws.target_dir.clone();
-    let build_dir = cx.ws.build_dir.clone();
-    let mut auto_detect_profile = false;
-    let mut archive_outputs = None;
-    if cx.args.subcommand.read_nextest_archive() {
-        // TODO: build-dir
-        target_dir.push("target");
+    let mut profiles = vec![];
+    let archive_outputs = if cx.args.subcommand.read_nextest_archive() {
+        let root = cx.ws.target_dir.join("target");
         let archive_file = cx.args.nextest_archive_file.as_ref().unwrap();
-        let file = fs::open(archive_file)?; // TODO: Buffering?
-        let read_error = || format!("failed to read from file `{archive_file}`");
-        let decoder = ruzstd::decoding::StreamingDecoder::new(file).with_context(read_error)?;
-        let mut archive = Archive::new(decoder);
-        let mut binaries_metadata = vec![];
-        for entry in archive.entries().with_context(read_error)? {
-            let mut entry = entry.with_context(read_error)?;
-            let path = entry.path()?;
-            if path.ends_with("target/nextest/binaries-metadata.json") {
-                entry.read_to_end(&mut binaries_metadata).with_context(read_error)?;
-                break;
-            }
+        let metadata = BinariesMetadata::from_archive(archive_file)?;
+        let bases = &metadata.rust_build_meta.base_output_directories;
+        if bases.is_empty() {
+            bail!("no base output directories in nextest archive {archive_file:?}");
         }
-        if binaries_metadata.is_empty() {
-            bail!("not found binaries-metadata.json in nextest archive {archive_file:?}");
-        }
-        match serde_json::from_slice::<BinariesMetadata>(&binaries_metadata) {
-            // TODO: what multiple base_output_directories means?
-            Ok(binaries_metadata)
-                if binaries_metadata.rust_build_meta.base_output_directories.len() == 1 =>
+        // Nextest can record both host and cross-target profile directories.
+        for base in bases {
+            let base = Utf8Path::new(base);
+            if base.as_str().is_empty()
+                || !base
+                    .as_std_path()
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
             {
-                target_dir.push(&binaries_metadata.rust_build_meta.base_output_directories[0]);
-                archive_outputs = Some(binaries_metadata.unit_outputs());
-                auto_detect_profile = true;
+                bail!("invalid base output directory {base:?} in nextest archive {archive_file:?}");
             }
-            res => {
-                bail!(
-                    "found binaries-metadata.json in nextest archive {archive_file:?}, but has unsupported or incompatible format: {res:?}"
-                );
-            }
+            profiles.push((root.join(base), None));
         }
-    } else if matches!(cx.args.subcommand, crate::cli::Subcommand::Report { .. }) {
+        Some(metadata.unit_outputs())
+    } else {
+        // Proc macros and build scripts may be built for the host during a cross build.
+        for target in cx.target_dir_name().into_iter().chain([""]) {
+            let profile = Utf8Path::new(target).join(cx.profile_dir_name());
+            let build_dir = cx.ws.build_dir.as_ref().map(|dir| dir.join(&profile));
+            profiles.push((cx.ws.target_dir.join(profile), build_dir));
+        }
         // A manually extracted archive has the same metadata under the target dir.
-        archive_outputs = fs::open(target_dir.join("nextest/binaries-metadata.json"))
-            .ok()
-            .and_then(|file| serde_json::from_reader(io::BufReader::new(file)).ok())
-            .map(|meta: BinariesMetadata| meta.unit_outputs());
-    }
-
-    let mut collect_dir = |mut target_dir: Utf8PathBuf, mut build_dir: Option<Utf8PathBuf>| {
-        if !auto_detect_profile {
-            let profile = cx.profile_dir_name();
-            target_dir.push(profile);
-            if let Some(build_dir) = &mut build_dir {
-                build_dir.push(profile);
-            }
-        }
-        for f in walk_target_dir(
-            cx,
-            &build_script_v1_layout_re,
-            &build_script_v2_layout_re,
-            &target_dir,
-            archive_outputs.as_ref(),
-        ) {
-            let f = f.path();
-            if fs::is_object(f, cx.ws.target_is_windows) {
-                if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
-                    if re.is_match(file_stem) {
-                        files.push(make_relative(cx, f).to_owned().into_os_string());
-                    }
-                }
-            }
-        }
-        searched_dir.push_str(target_dir.as_str());
-        if let Some(build_dir) = &build_dir {
-            if target_dir != *build_dir {
-                for f in walk_target_dir(
-                    cx,
-                    &build_script_v1_layout_re,
-                    &build_script_v2_layout_re,
-                    build_dir,
-                    None,
-                ) {
-                    let f = f.path();
-                    if fs::is_object(f, cx.ws.target_is_windows) {
-                        if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
-                            if re.is_match(file_stem) {
-                                files.push(make_relative(cx, f).to_owned().into_os_string());
-                            }
-                        }
-                    }
-                }
-                searched_dir.push(',');
-                searched_dir.push_str(build_dir.as_str());
-            }
+        if matches!(cx.args.subcommand, crate::cli::Subcommand::Report { .. }) {
+            BinariesMetadata::read(&cx.ws.target_dir).map(|meta| meta.unit_outputs())
+        } else {
+            None
         }
     };
-    // Check both host and target because proc-macro and build script are built for host.
-    // https://doc.rust-lang.org/nightly/cargo/reference/build-cache.html
-    if let Some(target) = cx.target_dir_name() {
-        let mut target_dir = target_dir.clone();
-        let mut build_dir = build_dir.clone();
-        target_dir.push(target);
-        if let Some(build_dir) = &mut build_dir {
-            build_dir.push(target);
+
+    for (target_dir, build_dir) in profiles {
+        let mut collect = |dir: &Utf8Path, archive: Option<&BTreeSet<PathBuf>>| {
+            for entry in walk_target_dir(
+                cx,
+                &build_script_v1_layout_re,
+                &build_script_v2_layout_re,
+                dir,
+                archive,
+            ) {
+                let file = entry.path();
+                let name_matches = fs::file_stem_recursive(file)
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|stem| re.is_match(stem));
+                if !name_matches || !fs::is_object(file, cx.ws.target_is_windows) {
+                    continue;
+                }
+                files.push(make_relative(cx, file).as_os_str().to_owned());
+            }
+            if !searched_dir.is_empty() {
+                searched_dir.push(',');
+            }
+            searched_dir.push_str(dir.as_str());
+        };
+        collect(&target_dir, archive_outputs.as_ref());
+        if let Some(build_dir) = build_dir.filter(|dir| *dir != target_dir) {
+            collect(&build_dir, None);
         }
-        collect_dir(target_dir, build_dir);
     }
-    collect_dir(target_dir, build_dir);
 
     if cx.args.doctests {
         for f in glob::glob(

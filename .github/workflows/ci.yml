@@ -140,6 +140,15 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         working-directory: tests/fixtures/crates/bin_crate
+      # The proc-macro and integration tests use separate host and target profile directories.
+      - name: Test nextest archive with host and target binaries
+        if: matrix.rust == 'stable'
+        working-directory: tests/fixtures/crates/trybuild
+        run: |
+          unset RUSTFLAGS
+          cargo llvm-cov nextest-archive --archive-file a.tar.zst --target "$(rustc --print host-tuple)"
+          cargo llvm-cov nextest --archive-file a.tar.zst --fail-under-lines 50
+          cargo llvm-cov report --nextest-archive-file a.tar.zst --fail-under-lines 50
       - name: Test nightly-specific options, old Cargo compatibility
         run: |
           retry() {
