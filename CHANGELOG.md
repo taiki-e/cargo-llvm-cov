@@ -12,6 +12,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-03
+
 - Fix an issue with nextest archive and Cargo 1.100's v2 `build-dir` layout. ([#538](https://github.com/taiki-e/cargo-llvm-cov/pull/538), thanks @LucaCappelletti94)
 
 - Fix an issue with `clean --workspace` and Cargo 1.100's v2 `build-dir` layout. ([#537](https://github.com/taiki-e/cargo-llvm-cov/pull/537), thanks @ilgrad)
@@ -861,7 +863,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 Initial release
 
-[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.8.7...v0.9.0
