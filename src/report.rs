@@ -246,14 +246,35 @@ struct BinariesMetadata {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct RustBuildMeta {
+    #[serde(default)]
+    target_directory: String,
+    build_directory: Option<String>,
     base_output_directories: Vec<String>,
     #[serde(default)]
     non_test_binaries: HashMap<String, Vec<Binary>>,
+    #[serde(default)]
+    build_script_out_dirs: HashMap<String, String>,
+    #[serde(default)]
+    linked_paths: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 struct Binary {
+    #[serde(alias = "binary-name")]
+    name: Option<String>,
+    #[serde(rename = "package-id")]
+    package_id: Option<String>,
     #[serde(alias = "binary-path")]
     path: String,
+}
+enum ArchiveOwner {
+    Workspace,
+    Foreign(String),
+    Unknown,
+}
+struct ArchiveOutputs {
+    binaries: HashMap<PathBuf, ArchiveOwner>,
+    generated: BTreeSet<PathBuf>,
+    linked: BTreeSet<PathBuf>,
 }
 impl BinariesMetadata {
     fn from_archive(path: &str) -> Result<Self> {
@@ -276,19 +297,134 @@ impl BinariesMetadata {
         serde_json::from_reader(io::BufReader::new(file)).ok()
     }
 
-    fn unit_outputs(&self) -> BTreeSet<PathBuf> {
-        // Nextest records absolute test paths and relative non-test paths. Index their
-        // build/<unit>/<hash>/out directories independently of the extraction root.
-        self.rust_binaries
-            .values()
-            .chain(self.rust_build_meta.non_test_binaries.values().flatten())
-            .filter_map(|bin| {
-                let path = bin.path.replace('\\', "/");
-                let out = Path::new(&path).parent()?;
-                let build = out.ancestors().nth(3)?;
-                build.ends_with("build").then(|| out.strip_prefix(build).unwrap().to_owned())
+    fn unit_outputs(&self, ws: &Workspace, root: &Utf8Path) -> ArchiveOutputs {
+        #[derive(Deserialize)]
+        struct CargoMetadata {
+            workspace_root: String,
+            workspace_members: BTreeSet<String>,
+            packages: Vec<ArchivePackage>,
+        }
+        #[derive(Deserialize)]
+        struct ArchivePackage {
+            id: String,
+            name: String,
+            manifest_path: String,
+        }
+
+        let members: HashMap<_, _> = ws
+            .metadata
+            .workspace_members
+            .iter()
+            .map(|&id| {
+                let pkg = &ws.metadata[id];
+                (&*pkg.name, pkg)
             })
-            .collect()
+            .collect();
+        let mut owners = HashMap::new();
+        if let Some(cargo) =
+            fs::open(root.join("nextest/cargo-metadata.json")).ok().and_then(|file| {
+                serde_json::from_reader::<_, CargoMetadata>(io::BufReader::new(file)).ok()
+            })
+        {
+            let original_root = PathBuf::from(cargo.workspace_root.replace('\\', "/"));
+            for pkg in cargo.packages {
+                let original_manifest = PathBuf::from(pkg.manifest_path.replace('\\', "/"));
+                let manifest = match original_manifest.strip_prefix(&original_root) {
+                    Ok(rel) => ws.metadata.workspace_root.as_std_path().join(rel),
+                    Err(_) => original_manifest,
+                };
+                let current = members.get(&*pkg.name).filter(|p| {
+                    cargo.workspace_members.contains(&pkg.id)
+                        && p.manifest_path.as_std_path() == manifest
+                });
+                owners.insert(pkg.id, (pkg.name, current.copied()));
+            }
+        }
+        let meta = &self.rust_build_meta;
+        let original =
+            meta.build_directory.as_ref().unwrap_or(&meta.target_directory).replace('\\', "/");
+        let mut binaries = HashMap::new();
+        let mut insert = |bin: &Binary, id: Option<&String>, prefix: Option<&str>| {
+            let path = bin.path.replace('\\', "/");
+            let mut rel = Path::new(&path);
+            if let Some(prefix) = prefix {
+                let Ok(path) = rel.strip_prefix(prefix) else { return };
+                rel = path;
+            }
+            if rel.as_os_str().is_empty()
+                || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return;
+            }
+            let owner = match id.and_then(|id| owners.get(id)) {
+                Some((_, Some(pkg)))
+                    if pkg.targets.iter().any(|t| bin.name.as_deref() == Some(&*t.name)) =>
+                {
+                    ArchiveOwner::Workspace
+                }
+                Some((_, Some(_))) if bin.name.is_none() => ArchiveOwner::Unknown,
+                Some((name, _)) => ArchiveOwner::Foreign(name.clone()),
+                None => ArchiveOwner::Unknown,
+            };
+            binaries.insert(root.as_std_path().join(rel), owner);
+        };
+        // Only test binary paths include the producer's original build directory.
+        for test in self.rust_binaries.values() {
+            insert(test, test.package_id.as_ref(), Some(&original));
+        }
+        for (id, bins) in &meta.non_test_binaries {
+            for bin in bins {
+                insert(bin, Some(id), None);
+            }
+        }
+        let relocate = |path: &String| root.as_std_path().join(path.replace('\\', "/"));
+        ArchiveOutputs {
+            binaries,
+            generated: meta.build_script_out_dirs.values().map(relocate).collect(),
+            linked: meta.linked_paths.iter().map(relocate).collect(),
+        }
+    }
+}
+
+impl ArchiveOutputs {
+    fn is_coverage_object(&self, cx: &Context, file: &Path, build: &Path) -> bool {
+        if let Some(owner) = self.binaries.get(file) {
+            // A local build may have replaced an archived binary in place.
+            return match owner {
+                ArchiveOwner::Foreign(name) => {
+                    cx.args.dep_coverage.contains(name) || file.with_extension("d").is_file()
+                }
+                ArchiveOwner::Workspace | ArchiveOwner::Unknown => true,
+            };
+        }
+        let Some(out) = file
+            .ancestors()
+            .find(|dir| dir.ends_with("out") && dir.ancestors().nth(3) == Some(build))
+        else {
+            return true;
+        };
+        // A local build can add binaries to an extracted archive.
+        if fs::has_compiler_dep_info(out.parent().unwrap()) {
+            return true;
+        }
+        // Nextest copies files directly inside linked library search directories. A linked
+        // subdirectory does not make the enclosing Cargo compilation unit a build-script output.
+        if file.parent().is_some_and(|dir| self.linked.contains(dir)) {
+            return false;
+        }
+        // archive.include and overlaid archives can supply instrumented objects that
+        // the surviving metadata does not list. Check each such file independently.
+        cmd!(
+            &cx.llvm_cov,
+            "report",
+            "-instr-profile",
+            &cx.ws.profdata_file,
+            "-ignore-filename-regex=.",
+            "-object",
+            file
+        )
+        .read_optional()
+        .is_some()
     }
 }
 
@@ -298,7 +434,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         build_script_v1_layout_re: &'a RegexVec,
         build_script_v2_layout_re: &'a RegexVec,
         target_dir: &Utf8Path,
-        archive_outputs: Option<&'a BTreeSet<PathBuf>>,
+        archive_outputs: Option<&'a ArchiveOutputs>,
     ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
         let build_dir = target_dir.join("build"); // <target>/{debug,release}/build
         WalkDir::new(target_dir)
@@ -309,6 +445,10 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 // but planned to replace the v1 layout.
                 // v1: https://github.com/rust-lang/cargo/blob/0.85.0/src/cargo/core/compiler/layout.rs.
                 // v2: https://github.com/rust-lang/cargo/blob/592bc40115849f2f16855f4adb6cc795c208765b/src/cargo/core/compiler/layout.rs
+                if p.parent() == Some(build_dir.as_std_path()) && e.file_type().is_dir() {
+                    // A v2 package can itself be named out, fingerprint, or incremental.
+                    return true;
+                }
                 if p.is_dir()
                     && p.file_name().is_some_and(|f| {
                         f == "incremental" || f == ".fingerprint" || f == "fingerprint"
@@ -330,10 +470,8 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                             if parent.join("run").exists() {
                                 return false;
                             }
-                            if archive_outputs.is_some_and(|outputs| {
-                                !outputs.contains(p.strip_prefix(&build_dir).unwrap())
-                                    && !fs::has_compiler_dep_info(parent)
-                            }) {
+                            if archive_outputs.is_some_and(|outputs| outputs.generated.contains(p))
+                            {
                                 return false;
                             }
                         }
@@ -404,7 +542,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
             }
             profiles.push((root.join(base), None));
         }
-        Some(metadata.unit_outputs())
+        Some(metadata.unit_outputs(&cx.ws, &root))
     } else {
         // Proc macros and build scripts may be built for the host during a cross build.
         for target in cx.target_dir_name().into_iter().chain([""]) {
@@ -413,15 +551,13 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
             profiles.push((cx.ws.target_dir.join(profile), build_dir));
         }
         // A manually extracted archive has the same metadata under the target dir.
-        if matches!(cx.args.subcommand, crate::cli::Subcommand::Report { .. }) {
-            BinariesMetadata::read(&cx.ws.target_dir).map(|meta| meta.unit_outputs())
-        } else {
-            None
-        }
+        BinariesMetadata::read(&cx.ws.target_dir)
+            .map(|meta| meta.unit_outputs(&cx.ws, &cx.ws.target_dir))
     };
 
     for (target_dir, build_dir) in profiles {
-        let mut collect = |dir: &Utf8Path, archive: Option<&BTreeSet<PathBuf>>| {
+        let mut collect = |dir: &Utf8Path, archive: Option<&ArchiveOutputs>| {
+            let build = dir.join("build");
             for entry in walk_target_dir(
                 cx,
                 &build_script_v1_layout_re,
@@ -436,7 +572,9 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
                 if !name_matches || !fs::is_object(file, cx.ws.target_is_windows) {
                     continue;
                 }
-                files.push(make_relative(cx, file).as_os_str().to_owned());
+                if archive.is_none_or(|a| a.is_coverage_object(cx, file, build.as_std_path())) {
+                    files.push(make_relative(cx, file).as_os_str().to_owned());
+                }
             }
             if !searched_dir.is_empty() {
                 searched_dir.push(',');

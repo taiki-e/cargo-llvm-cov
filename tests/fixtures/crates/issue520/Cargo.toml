@@ -1,7 +1,10 @@
 [package]
-name = "issue520"
+name = "out"
 version = "0.1.0"
 edition = "2021"
+
+[lib]
+name = "issue520"
 
 [dependencies]
 

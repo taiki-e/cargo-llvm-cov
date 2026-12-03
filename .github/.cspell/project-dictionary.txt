@@ -1,8 +1,10 @@
+aabb
 argfile
 argfiles
 bindeps
 binstall
 CACHEDIR
+ccdd
 demangler
 doctestbins
 easytime

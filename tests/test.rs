@@ -265,24 +265,67 @@ fn issue520() {
         .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
         .assert_success();
 
-    // Simulate a nextest archive extraction by dropping the layout marker dirs.
-    let build_dir = workspace_root.path().join("target/llvm-cov-target/debug/build");
-    for unit in fs::read_dir(&build_dir).unwrap().filter_map(Result::ok) {
-        for hash_dir in fs::read_dir(unit.path()).unwrap().filter_map(Result::ok) {
-            let _ = fs::remove_dir_all(hash_dir.path().join("fingerprint"));
-            let _ = fs::remove_dir(hash_dir.path().join("run"));
-        }
+    if build_context::TARGET != build_context::HOST {
+        return;
     }
+    let target_dir = workspace_root.path().join("target/llvm-cov-target");
+    let mut build_script_out = None;
+    let mut extra_binary = None;
+    for entry in fs::read_dir(target_dir.join("debug/build/out")).unwrap() {
+        let unit = entry.unwrap().path();
+        let out = unit.join("out");
+        if unit.join("run").is_dir() {
+            build_script_out = Some(out);
+            fs::remove_dir_all(unit.join("run")).unwrap();
+        } else {
+            let hash = unit.file_name().unwrap().to_str().unwrap();
+            let suffix = std::env::consts::EXE_SUFFIX;
+            let test = out.join(format!("issue520-{hash}{suffix}"));
+            if test.is_file() {
+                let extra = out.join(format!("issue520{suffix}"));
+                fs::rename(test, &extra).unwrap();
+                extra_binary = Some(extra);
+            }
+        }
+        fs::remove_dir_all(unit.join("fingerprint")).unwrap();
+    }
+    let build_script_out = build_script_out.unwrap();
+    let extra_binary = extra_binary.unwrap();
+    fs::copy(
+        build_script_out.join("issue520-deadbeef.exe"),
+        extra_binary.with_file_name("out-aabb.exe"),
+    )
+    .unwrap();
+    fs::copy(extra_binary, build_script_out.join("out-ccdd.exe")).unwrap();
+    fs::create_dir_all(target_dir.join("nextest")).unwrap();
+    fs::write(
+        target_dir.join("nextest/binaries-metadata.json"),
+        serde_json::json!({
+            "rust-build-meta": {
+                "base-output-directories": ["debug"],
+                "build-script-out-dirs": {"out": build_script_out.strip_prefix(&target_dir).unwrap()},
+            },
+            "rust-binaries": {},
+        })
+        .to_string(),
+    )
+    .unwrap();
 
-    cargo_llvm_cov("report")
-        .args(["--color", "never", "--output-path"])
-        .arg(&output_path)
-        .arg("--remap-path-prefix")
-        .current_dir(workspace_root.path())
-        .assert_success();
-
-    normalize_output(&output_path, &[]);
-    assert_output(&output_path, expected);
+    for (subcommand, args) in [("report", &[][..]), ("test", &["--no-clean"][..])] {
+        cargo_llvm_cov(subcommand)
+            .args(args)
+            .args(["--verbose", "--color", "never", "--output-path"])
+            .arg(&output_path)
+            .arg("--remap-path-prefix")
+            .env("RUSTFLAGS", "--cfg second_build")
+            .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
+            .current_dir(workspace_root.path())
+            .assert_success()
+            .stderr_not_contains("out-aabb.exe")
+            .stderr_not_contains("out-ccdd.exe");
+        normalize_output(&output_path, &[]);
+        assert_output(&output_path, expected);
+    }
 }
 
 #[test]
