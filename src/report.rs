@@ -431,77 +431,45 @@ impl ArchiveOutputs {
 fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     fn walk_target_dir<'a>(
         cx: &'a Context,
-        build_script_v1_layout_re: &'a RegexVec,
-        build_script_v2_layout_re: &'a RegexVec,
         target_dir: &Utf8Path,
         archive_outputs: Option<&'a ArchiveOutputs>,
     ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
-        let build_dir = target_dir.join("build"); // <target>/{debug,release}/build
+        let build_dir = target_dir.join("build");
         WalkDir::new(target_dir)
             .into_iter()
-            .filter_entry(move |e| {
-                let p = e.path();
-                // Note that Cargo has 2 file layouts. At the time of writing v2 is still unstable
-                // but planned to replace the v1 layout.
-                // v1: https://github.com/rust-lang/cargo/blob/0.85.0/src/cargo/core/compiler/layout.rs.
-                // v2: https://github.com/rust-lang/cargo/blob/592bc40115849f2f16855f4adb6cc795c208765b/src/cargo/core/compiler/layout.rs
-                if p.parent() == Some(build_dir.as_std_path()) && e.file_type().is_dir() {
-                    // A v2 package can itself be named out, fingerprint, or incremental.
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if entry.file_type().is_dir() {
+                    if path.parent() == Some(build_dir.as_std_path()) {
+                        // A v2 package can itself be named out, fingerprint, or incremental.
+                        return true;
+                    }
+                    if path.ends_with("incremental")
+                        || path.ends_with(".fingerprint")
+                        || path.ends_with("fingerprint")
+                    {
+                        return false;
+                    }
+                    if path.starts_with(&build_dir) && path.ends_with("out") {
+                        // v1 out directories and v2 execution units hold build script outputs.
+                        let unit = path.parent().unwrap();
+                        return is_v2_layout_unit_dir(unit, build_dir.as_std_path())
+                            && !unit.join("run").exists()
+                            && !archive_outputs.is_some_and(|o| o.generated.contains(path));
+                    }
                     return true;
                 }
-                if p.is_dir()
-                    && p.file_name().is_some_and(|f| {
-                        f == "incremental" || f == ".fingerprint" || f == "fingerprint"
-                    })
-                {
-                    // Ignore incremental compilation related files and Cargo fingerprints
-                    return false;
-                }
-                if let (Some(stem), Some(parent)) = (p.file_stem(), p.parent()) {
-                    if parent.starts_with(&build_dir) {
-                        if p.is_dir() && p.file_name().is_some_and(|f| f == "out") {
-                            if !is_v2_layout_unit_dir(parent, build_dir.as_std_path()) {
-                                // In the v1 layout, `out` is always the build script $OUT_DIR
-                                // which we don't care about.
-                                return false;
-                            }
-                            // In the v2 layout, `out` is generic. A `run` dir marks the
-                            // build script execution unit.
-                            if parent.join("run").exists() {
-                                return false;
-                            }
-                            if archive_outputs.is_some_and(|outputs| outputs.generated.contains(p))
-                            {
-                                return false;
-                            }
-                        }
-
-                        if stem == "build-script-build"
-                            || stem == "build_script_build"
-                            || stem.to_str().unwrap_or_default().starts_with("build_script_build-")
-                        {
-                            if cx.args.report.include_build_script {
-                                let is_v2_layout =
-                                    parent.parent().unwrap().join("fingerprint").exists();
-                                if is_v2_layout {
-                                    let dir = parent.to_string_lossy();
-                                    if !build_script_v2_layout_re.is_match(&dir) {
-                                        return false;
-                                    }
-                                } else {
-                                    // TODO: use os_str_to_str?
-                                    let dir = parent.file_name().unwrap().to_string_lossy();
-                                    if !build_script_v1_layout_re.is_match(&dir) {
-                                        return false;
-                                    }
-                                }
-                            } else {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
+                let Some(pkg) =
+                    build_script_package(path, build_dir.as_std_path(), archive_outputs)
+                else {
+                    return true;
+                };
+                cx.args.report.include_build_script
+                    && cx
+                        .workspace_members
+                        .included
+                        .iter()
+                        .any(|&id| &*cx.ws.metadata[id].name == pkg)
             })
             .filter_map(Result::ok)
     }
@@ -512,8 +480,6 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     }
 
     let re = pkg_hash_re(cx)?;
-    let build_script_v1_layout_re = build_script_hash_v1_layout_re(cx);
-    let build_script_v2_layout_re = build_script_hash_v2_layout_re(cx);
     let mut files = vec![];
     let mut searched_dir = String::new();
     // To support testing binary crate like tests that use the CARGO_BIN_EXE
@@ -558,13 +524,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     for (target_dir, build_dir) in profiles {
         let mut collect = |dir: &Utf8Path, archive: Option<&ArchiveOutputs>| {
             let build = dir.join("build");
-            for entry in walk_target_dir(
-                cx,
-                &build_script_v1_layout_re,
-                &build_script_v2_layout_re,
-                dir,
-                archive,
-            ) {
+            for entry in walk_target_dir(cx, dir, archive) {
                 let file = entry.path();
                 let name_matches = fs::file_stem_recursive(file)
                     .and_then(OsStr::to_str)
@@ -620,13 +580,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
             if !trybuild_targets.is_empty() {
                 let re = Regex::new(&format!("^({})(-[0-9a-f]+)?$", trybuild_targets.join("|")))
                     .unwrap();
-                for entry in walk_target_dir(
-                    cx,
-                    &build_script_v1_layout_re,
-                    &build_script_v2_layout_re,
-                    &trybuild_target_dir,
-                    None,
-                ) {
+                for entry in walk_target_dir(cx, &trybuild_target_dir, None) {
                     let path = make_relative(cx, entry.path());
                     if let Some(file_stem) = fs::file_stem_recursive(path).unwrap().to_str() {
                         if re.is_match(file_stem) {
@@ -655,13 +609,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     let ui_test_target_dir = cx.ws.ui_test_target_dir();
     let mut collect_ui_test_target_dir = |ui_test_target_dir: Utf8PathBuf| -> Result<()> {
         if ui_test_target_dir.is_dir() {
-            for entry in walk_target_dir(
-                cx,
-                &build_script_v1_layout_re,
-                &build_script_v2_layout_re,
-                &ui_test_target_dir,
-                None,
-            ) {
+            for entry in walk_target_dir(cx, &ui_test_target_dir, None) {
                 let path = make_relative(cx, entry.path());
                 if fs::is_object(path, cx.ws.target_is_windows) {
                     files.push(path.to_owned().into_os_string());
@@ -713,29 +661,41 @@ fn pkg_hash_re(cx: &Context) -> Result<RegexVec> {
     re.build()
 }
 
-fn build_script_hash_v1_layout_re(cx: &Context) -> RegexVec {
-    let mut re = RegexVecBuilder::new("^(", ")-[0-9a-f]+$");
-    for &id in &cx.workspace_members.included {
-        re.or(&cx.ws.metadata[id].name);
+// Cargo v1 stores its build script in build/<package>-<hash>/, and v2 stores it in
+// build/<package>/<hash>/out/ alongside the same layout used for ordinary compilation units.
+fn build_script_package<'a>(
+    file: &'a Path,
+    build: &Path,
+    archive: Option<&ArchiveOutputs>,
+) -> Option<&'a str> {
+    let stem = file.file_stem()?.to_str()?;
+    if !(stem.starts_with("build-script-") || stem.starts_with("build_script_")) {
+        return None;
     }
-    re.build().unwrap()
-}
-
-fn build_script_hash_v2_layout_re(cx: &Context) -> RegexVec {
-    let mut re = build_script_hash_v2_layout_re_builder();
-    for &id in &cx.workspace_members.included {
-        re.or(&cx.ws.metadata[id].name);
+    let parent = file.parent()?;
+    let mut parts = parent.strip_prefix(build).ok()?.iter();
+    let package = parts.next()?.to_str()?;
+    let is_hash = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_hexdigit);
+    let Some(hash) = parts.next() else {
+        let (name, hash) = package.rsplit_once('-')?;
+        return is_hash(hash.as_bytes()).then_some(name);
+    };
+    if parts.as_path() != Path::new("out") || !is_hash(hash.as_encoded_bytes()) {
+        return None;
     }
-    re.build().unwrap()
-}
-
-fn build_script_hash_v2_layout_re_builder() -> RegexVecBuilder {
-    // TODO: Use `std::path::SEPARATORS_STR` once it is stable.
-    if cfg!(windows) {
-        RegexVecBuilder::new(r"build[/\\](", r")[/\\][0-9a-f]+[/\\]out$")
-    } else {
-        RegexVecBuilder::new("build/(", ")/[0-9a-f]+/out$")
-    }
+    // In v2 a regular bin or test target can also have a build_script_* name.
+    let is_script = match fs::read_dir(parent.with_file_name("fingerprint")) {
+        Ok(entries) => entries
+            .flatten()
+            .any(|entry| entry.file_name().as_encoded_bytes().starts_with(b"dep-build-script-")),
+        // Nextest omits fingerprints. Recorded binaries and hashed test harnesses from an
+        // overlaid archive are still identifiable.
+        Err(_) => {
+            !archive.is_some_and(|o| o.binaries.contains_key(file))
+                && !stem.rsplit_once('-').is_some_and(|(_, suffix)| suffix == hash)
+        }
+    };
+    is_script.then_some(package)
 }
 
 /// Collects metadata for packages generated by trybuild. If the trybuild test
@@ -1262,14 +1222,22 @@ mod tests {
     }
 
     #[test]
-    fn build_script_hash_v2_layout_matches_native_path_separators() {
-        let mut re = super::build_script_hash_v2_layout_re_builder();
-        re.or("starship");
-        let re = re.build().unwrap();
-
-        #[cfg(windows)]
-        assert!(re.is_match(r"target\debug\build\starship\abc123\out"));
-        assert!(re.is_match(r"target/debug/build/starship/abc123/out"));
-        assert!(!re.is_match("target/debug/build/other/abc123/out"));
+    fn build_script_layouts() {
+        let build = Path::new("target").join("debug").join("build");
+        let file = build.join("my-package-abc123").join("build-script-probe");
+        assert_eq!(super::build_script_package(&file, &build, None), Some("my-package"));
+        let out = build.join("my-package").join("abc123").join("out");
+        let script = out.join("build_script_probe");
+        assert_eq!(super::build_script_package(&script, &build, None), Some("my-package"));
+        let test = out.join("build_script_probe-abc123");
+        assert_eq!(super::build_script_package(&test, &build, None), None);
+        assert_eq!(
+            super::build_script_package(
+                &out.join("nested").join("build_script_probe"),
+                &build,
+                None
+            ),
+            None
+        );
     }
 }
