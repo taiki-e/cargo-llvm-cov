@@ -394,6 +394,43 @@ jobs:
   #         cargo llvm-cov report --doctests --lcov --output-path lcov.info
   #         popd >/dev/null
 
+  test-wsl2:
+    needs: tidy
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: build-essential ca-certificates curl
+      - name: Test
+        shell: wsl-bash_Ubuntu-24.04 {0} # zizmor: ignore[misfeature] used for compatibility testing
+        env:
+          WSLENV: CARGO_INCREMENTAL:CARGO_NET_GIT_FETCH_WITH_CLI:CARGO_NET_RETRY:CARGO_TERM_COLOR:RUST_BACKTRACE:RUSTFLAGS:RUSTUP_MAX_RETRIES:CARGO_LLVM_COV_DENY_WARNINGS
+        run: |
+          set -CeEuxo pipefail
+          retry() {
+            for i in {1..10}; do
+              if "$@"; then
+                return 0
+              else
+                sleep "${i}"
+              fi
+            done
+            "$@"
+          }
+          retry curl --proto '=https' --tlsv1.2 -fsSL --retry 10 -o rustup-init https://sh.rustup.rs
+          chmod +x ./rustup-init
+          retry ./rustup-init -y --profile minimal --default-toolchain nightly --no-modify-path --component llvm-tools-preview
+          export PATH="${HOME}/.cargo/bin:${PATH}"
+          cargo install --path . --locked --debug
+          # https://github.com/taiki-e/cargo-llvm-cov/issues/316
+          cargo llvm-cov test --manifest-path tests/fixtures/crates/bin_crate/Cargo.toml --lcov --fail-under-lines 70
+          # https://github.com/taiki-e/cargo-llvm-cov/issues/342
+          cargo llvm-cov test --manifest-path tests/fixtures/crates/doctests/Cargo.toml --doc --fail-under-lines 30
+
   test-linker:
     needs: tidy
     runs-on: ubuntu-24.04
