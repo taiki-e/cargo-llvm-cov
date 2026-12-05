@@ -86,7 +86,7 @@ jobs:
         with:
           tool: rust@${{ matrix.rust }},cargo-hack,cargo-minimal-versions,nextest
           fallback: none
-      - uses: taiki-e/setup-cross-toolchain-action@12b7ad4acfa95a1476779d6c06699b96ec1691f8 # v1.42.0
+      - uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
         with:
           target: ${{ matrix.target }}
         if: matrix.target != ''
