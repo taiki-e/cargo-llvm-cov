@@ -394,6 +394,33 @@ jobs:
   #         cargo llvm-cov report --doctests --lcov --output-path lcov.info
   #         popd >/dev/null
 
+  test-linker:
+    needs: tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        with:
+          tool: rust@stable,mold,wild
+          fallback: none
+      - run: cargo install --path . --locked --debug
+      - name: Test mold
+        run: |
+          export RUSTFLAGS="${RUSTFLAGS} -C link-arg=-fuse-ld=mold"
+          cargo llvm-cov test --fail-under-lines 70
+          readelf -p .comment target/llvm-cov-target/debug/bin_crate | grep -F 'mold '
+          cargo clean
+        working-directory: tests/fixtures/crates/bin_crate
+      - name: Test wild
+        run: |
+          export RUSTFLAGS="${RUSTFLAGS} -C link-arg=--ld-path=wild"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang
+          cargo llvm-cov test --fail-under-lines 70
+          readelf -p .comment target/llvm-cov-target/debug/bin_crate | grep -F 'Wild '
+          cargo clean
+        working-directory: tests/fixtures/crates/bin_crate
+
   test-llvm:
     needs: tidy
     strategy:
