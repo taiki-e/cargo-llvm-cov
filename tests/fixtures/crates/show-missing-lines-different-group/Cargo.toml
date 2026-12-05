@@ -1,0 +1,6 @@
+[package]
+name = "show-missing-lines-different-group"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]

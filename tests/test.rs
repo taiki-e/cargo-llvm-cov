@@ -237,6 +237,55 @@ fn instantiations() {
     run("instantiations", "instantiations", &[], &[]);
 }
 
+// https://github.com/taiki-e/cargo-llvm-cov/issues/404
+#[test]
+fn show_missing_lines() {
+    if RUSTC_MINOR_VERSION < 100 {
+        return; // 1.100 changed report generation
+    }
+    if build_context::TARGET != build_context::HOST {
+        // report is a bit different from other targets (no Unexecuted instantiation)
+        return;
+    }
+    for model in [
+        "show-missing-lines-same-group-asymmetric",
+        "show-missing-lines-same-group-disjoint",
+        "show-missing-lines-different-group",
+        "show-missing-lines-intra-group-suppression",
+    ] {
+        eprintln!("model={model}");
+        let workspace_root = test_project(model);
+        let output_dir = fixtures_dir().join("coverage-reports").join(model);
+        fs::create_dir_all(&output_dir).unwrap();
+        cargo_llvm_cov("")
+            .args(["--color", "never", "--no-report", "--remap-path-prefix"])
+            .current_dir(workspace_root.path())
+            .assert_success();
+
+        let output_path = &output_dir.join(model).with_extension("txt");
+        let expected = &fs::read_to_string(output_path).unwrap_or_default();
+        cargo_llvm_cov("report")
+            .args(["--color", "never", "--text", "--show-instantiations", "--output-path"])
+            .arg(output_path)
+            .arg("--remap-path-prefix")
+            .current_dir(workspace_root.path())
+            .assert_success();
+        normalize_output(output_path, &[]);
+        assert_output(output_path, expected);
+
+        let output_path = &output_dir.join(model).with_extension("show-missing-lines.txt");
+        let expected = &fs::read_to_string(output_path).unwrap_or_default();
+        let stdout = cargo_llvm_cov("report")
+            .args(["--color", "never", "--remap-path-prefix", "--show-missing-lines"])
+            .current_dir(workspace_root.path())
+            .assert_success()
+            .stdout;
+        fs::write(output_path, stdout).unwrap();
+        normalize_output(output_path, &[]);
+        assert_output(output_path, expected);
+    }
+}
+
 // `--coverage-watermark` only changes the colors in the html report, so there is nothing stable
 // to snapshot. Just check that the html report is still generated when the flag is passed.
 #[test]

@@ -30,6 +30,10 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 - Commit `Cargo.lock` to the repository. ([#540](https://github.com/taiki-e/cargo-llvm-cov/pull/540))
 
+- Fix `--show-missing-lines` and `--fail-uncovered-lines` under-reporting lines that are missed by one function but covered by a function defined at a different source location, such as another function on the same line. Adds an `Uncovered Lines (per function):` section to the output. ([#404](https://github.com/taiki-e/cargo-llvm-cov/issues/404))
+
+  Compatibility Note: `--fail-uncovered-lines <N>` may now fail in cases that previously passed, since, like `llvm-cov report`'s file-summary Missed Lines, it now counts a line missed by a function even when a function at a different source location covers it.
+
 ## [0.9.2] - 2026-11-20
 
 - Add support for `@argfile` arguments ([#533](https://github.com/taiki-e/cargo-llvm-cov/pull/533), thanks @davidkna)
