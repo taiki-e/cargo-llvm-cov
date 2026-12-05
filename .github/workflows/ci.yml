@@ -143,12 +143,6 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         if: startsWith(matrix.rust, 'nightly')
-      - name: Test --dep-coverage
-        run: |
-          cargo llvm-cov --bins --dep-coverage=regex --fail-under-lines 2 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex-syntax --fail-under-lines 20 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex --fail-under-lines 2 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex,regex-syntax --fail-under-lines 20 -- regex_vec
       - run: cargo hack build --workspace --no-private --feature-powerset --no-dev-deps
       - run: cargo minimal-versions build --workspace --no-private --detach-path-deps=skip-exact --all-features
         # TODO(windows-gnullvm): winapi 0.3.5 (dep of old version of termcolor)

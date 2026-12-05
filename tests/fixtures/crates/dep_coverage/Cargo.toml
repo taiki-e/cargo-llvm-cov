@@ -1,0 +1,9 @@
+[package]
+name = "dep_coverage"
+version = "0.0.0"
+edition = "2021"
+
+[dev-dependencies]
+regex = { version = "1", default-features = false, features = ["std"] }
+
+[workspace]

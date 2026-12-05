@@ -203,6 +203,32 @@ fn nextest_archive_host_and_target() {
 }
 
 #[test]
+fn dep_coverage() {
+    let workspace_root = test_project("dep_coverage");
+    let package_dir = regex::Regex::new(r"[/\\](regex(?:-syntax)?)-[0-9]").unwrap();
+    for (deps, min) in
+        [("regex", "2"), ("regex-syntax", "20"), ("regex", "2"), ("regex,regex-syntax", "20")]
+    {
+        let output = cargo_llvm_cov_in("", workspace_root.path())
+            .args(["--dep-coverage", deps, "--fail-under-lines", min])
+            .args(["--lcov", "--summary-only"])
+            .assert_success();
+        let reported: HashSet<_> = output
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("SF:"))
+            .map(|file| {
+                let captures = package_dir
+                    .captures(file)
+                    .unwrap_or_else(|| panic!("unexpected coverage for {file}"));
+                captures.get(1).unwrap().as_str()
+            })
+            .collect();
+        assert_eq!(reported, deps.split(',').collect(), "--dep-coverage {deps}");
+    }
+}
+
+#[test]
 fn instantiations() {
     if RUSTC_MINOR_VERSION < 88 {
         return; // 1.88 changed report generation
