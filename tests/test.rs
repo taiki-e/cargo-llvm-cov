@@ -278,6 +278,39 @@ fn cargo_config() {
 }
 
 #[test]
+fn branch() {
+    if !build_context::RUSTC_NIGHTLY {
+        return;
+    }
+    let project = test_project("cargo_config");
+    cargo_llvm_cov_in("test", project.path())
+        .args(["--branch", "--text", "--fail-under-lines", "80"])
+        .assert_success()
+        .stdout_contains("Branch (");
+}
+
+#[test]
+fn doctests() {
+    if !build_context::RUSTC_NIGHTLY {
+        return;
+    }
+    let project = test_project("doctests");
+    for branch in [None, Some("--branch")] {
+        let output = cargo_llvm_cov_in("test", project.path())
+            .args(["--doctests", "--text", "--fail-under-lines", "30"])
+            .args(branch)
+            .assert_success();
+        output.stderr_contains(" - clamp_to_zero (line ");
+        // TODO: On Windows, the persisted rust_out.exe is currently missing from the report.
+        #[cfg(not(windows))]
+        output.stdout_contains("1|        return 0;");
+        if branch.is_some() {
+            output.stdout_contains("Branch (");
+        }
+    }
+}
+
+#[test]
 fn trybuild() {
     if RUSTC_MINOR_VERSION < 88 {
         return; // 1.88 changed report generation
