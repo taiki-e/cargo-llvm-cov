@@ -4,7 +4,6 @@ unused-ignored-advisory = "deny"
 yanked = "deny"
 unmaintained = "none"
 unsound = "all"
-git-fetch-with-cli = true
 ignore = [
 ]
 
