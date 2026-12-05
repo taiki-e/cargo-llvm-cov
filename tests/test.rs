@@ -44,6 +44,15 @@ fn run(model: &str, name: &str, args: &[&str], envs: &[(&str, &str)]) {
     }
 }
 
+fn cargo_llvm_cov_in(subcommand: &str, workspace_root: &Path) -> Command {
+    let mut cmd = cargo_llvm_cov(subcommand);
+    cmd.current_dir(workspace_root)
+        .env("CARGO_TARGET_DIR", workspace_root.join("target"))
+        .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR");
+    cmd
+}
+
 // TODO:
 // - add tests for non-crates.io dependencies
 
@@ -112,6 +121,85 @@ fn bin_crate() {
     for (extension, args2) in test_set() {
         test_report(model, name, extension, Some("run"), &[args2, &["--", "1"]].concat(), &[]);
     }
+}
+
+fn skip_nextest() -> bool {
+    std::env::var_os("CI").is_none()
+        && Command::new("cargo-nextest")
+            .arg("--version")
+            .output()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+#[test]
+fn nextest_profiles() {
+    if skip_nextest() {
+        return;
+    }
+    for (model, threshold) in [("bin_crate", "50"), ("build_dir", "100")] {
+        let workspace_root = test_project(model);
+        for args in [
+            &[][..],
+            &["--profile", "default", "--cargo-profile", "dev"],
+            &["--profile", "ci"],
+            &["--profile", "ci", "--cargo-profile", "dev"],
+        ] {
+            let mut cmd = cargo_llvm_cov_in("nextest", workspace_root.path());
+            if model == "build_dir" {
+                // Keep the fixture's {cargo-cache-home}/build directory inside the tempdir.
+                cmd.env("CARGO_HOME", workspace_root.path().join("cargo-home"));
+            }
+            cmd.args(["--text", "--fail-under-lines", threshold]).args(args).assert_success();
+        }
+    }
+}
+
+fn test_nextest_archive(model: &str, args: &[&str], threshold: &str) {
+    let workspace_root = test_project(model);
+    cargo_llvm_cov_in("nextest-archive", workspace_root.path())
+        .args(["--archive-file", "a.tar.zst"])
+        .args(args)
+        .assert_success();
+    cargo_llvm_cov_in("nextest", workspace_root.path())
+        .args(["--archive-file", "a.tar.zst", "--text", "--fail-under-lines", threshold])
+        .assert_success();
+    cargo_llvm_cov_in("report", workspace_root.path())
+        .args(["--nextest-archive-file", "a.tar.zst", "--fail-under-lines", threshold])
+        .assert_success();
+}
+
+#[test]
+fn nextest_archive() {
+    if skip_nextest() {
+        return;
+    }
+    for args in [&[][..], &["--release"], &["--cargo-profile", "custom"], &[
+        "--target",
+        build_context::TARGET,
+    ]] {
+        test_nextest_archive("real1", args, "70");
+    }
+    test_nextest_archive(
+        "issue520",
+        &["--target", build_context::TARGET, "--coverage-target-only"],
+        "100",
+    );
+}
+
+#[test]
+fn nextest_archive_host_and_target() {
+    if RUSTC_MINOR_VERSION < 88 {
+        return; // trybuild requires Rust 1.88.
+    }
+    if skip_nextest() || build_context::TARGET != build_context::HOST {
+        return;
+    }
+    if build_context::HOST == "aarch64-pc-windows-msvc" {
+        // coverage is not supported yet on this host.
+        return;
+    }
+    // --target puts the proc macro and integration test in separate profile directories.
+    test_nextest_archive("trybuild", &["--target", build_context::HOST], "50");
 }
 
 #[test]
