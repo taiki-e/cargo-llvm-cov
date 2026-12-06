@@ -124,7 +124,18 @@ impl ProcessBuilder {
     /// Executes a process, waiting for completion, and mapping non-zero exit
     /// status to an error.
     pub(crate) fn run(&self) -> Result<Output> {
-        let output = self.build().unchecked().run().with_context(|| {
+        self.run_expr(self.build())
+    }
+
+    /// Executes a process, captures its stdio output, returning the captured
+    /// output, or an error if non-zero exit status.
+    pub(crate) fn run_with_output(&self) -> Result<Output> {
+        self.run_expr(self.build().stdout_capture().stderr_capture())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn run_expr(&self, expr: duct::Expression) -> Result<Output> {
+        let output = expr.unchecked().run().with_context(|| {
             process_error(format!("could not execute process {self}"), None, None)
         })?;
         if output.status.success() {
@@ -142,31 +153,22 @@ impl ProcessBuilder {
     }
 
     /// Executes a process, captures its stdio output, returning the captured
-    /// output, or an error if non-zero exit status.
-    pub(crate) fn run_with_output(&self) -> Result<Output> {
-        let output =
-            self.build().stdout_capture().stderr_capture().unchecked().run().with_context(
-                || process_error(format!("could not execute process {self}"), None, None),
-            )?;
-        if output.status.success() {
-            Ok(output)
-        } else {
-            if let Some(code) = output.status.code().and_then(|code| u8::try_from(code).ok()) {
-                LAST_FAILURE_EXIT_CODE.store(code, Ordering::Relaxed);
-            }
-            Err(process_error(
-                format!("process didn't exit successfully: {self}"),
-                Some(output.status),
-                Some(&output),
-            ))
-        }
-    }
-
-    /// Executes a process, captures its stdio output, returning the captured
     /// standard output as a `String`.
     pub(crate) fn read(&self) -> Result<String> {
+        self.read_stdout(self.build().stderr_capture())
+    }
+
+    /// Executes a process, captures its stdout output, returning the captured
+    /// standard output as a `String`.
+    pub(crate) fn read_with_stderr(&self) -> Result<String> {
+        self.read_stdout(self.build())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn read_stdout(&self, expr: duct::Expression) -> Result<String> {
         assert!(!self.stdout_to_stderr);
-        let mut output = String::from_utf8(self.run_with_output()?.stdout)
+        let output = self.run_expr(expr.stdout_capture())?;
+        let mut output = String::from_utf8(output.stdout)
             .with_context(|| format!("failed to parse output from {self}"))?;
         while output.ends_with('\n') || output.ends_with('\r') {
             output.pop();

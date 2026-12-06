@@ -237,6 +237,33 @@ fn instantiations() {
     run("instantiations", "instantiations", &[], &[]);
 }
 
+#[test]
+fn report_forwards_llvm_warnings() {
+    let workspace = test_project("bin_crate");
+    let root = workspace.path();
+    cargo_llvm_cov_in("", root).assert_success();
+    cargo_llvm_cov_in("clean", root).arg("--profraw-only").assert_success();
+    let profile = root
+        .join("target/llvm-cov-target")
+        .join(format!("{}.profdata", root.file_name().unwrap().to_str().unwrap()));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(profile)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+
+    let path = root.join("coverage.info");
+    cargo_llvm_cov_in("report", root)
+        .args(["--lcov", "--output-path"])
+        .arg(&path)
+        .assert_success()
+        .stderr_contains("profile data may be out of date");
+    let lcov = fs::read_to_string(path).unwrap();
+    assert!(lcov.contains("SF:"));
+    assert!(!lcov.contains("warning:"));
+}
+
 // `--coverage-watermark` only changes the colors in the html report, so there is nothing stable
 // to snapshot. Just check that the html report is still generated when the flag is passed.
 #[test]

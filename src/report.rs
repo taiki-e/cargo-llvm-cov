@@ -854,7 +854,7 @@ impl ReportFormat {
             if term::verbose() {
                 status!("Running", "{cmd}");
             }
-            let lcov = cmd.read()?;
+            let lcov = cmd.read_with_stderr()?;
             // Convert to XML
             let cdata = lcov2cobertura::parse_lines(
                 lcov.as_bytes().lines(),
@@ -883,7 +883,7 @@ impl ReportFormat {
             if term::verbose() {
                 status!("Running", "{cmd}");
             }
-            let cov = cmd.read()?;
+            let cov = cmd.read_with_stderr()?;
             let cov: LlvmCovJsonExport = serde_json::from_str(&cov)?;
             let cov = CodeCovJsonExport::from_llvm_cov_json_export(cov, ignore_filename_regex);
             let out = serde_json::to_string(&cov)?;
@@ -904,7 +904,7 @@ impl ReportFormat {
                 status!("Running", "{cmd}");
             }
 
-            let out = cmd.read()?;
+            let out = cmd.read_with_stderr()?;
             if self == Self::Json {
                 let mut cov = serde_json::from_str::<LlvmCovJsonExport>(&out)?;
                 cov.inject(cx.ws.current_manifest.clone());
@@ -923,7 +923,7 @@ impl ReportFormat {
         }
 
         if self == Self::Json {
-            let out = cmd.read()?;
+            let out = cmd.read_with_stderr()?;
             let mut cov = serde_json::from_str::<LlvmCovJsonExport>(&out)?;
             cov.inject(cx.ws.current_manifest.clone());
 

@@ -12,6 +12,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+- Fix an issue where warnings from `llvm-cov` were not displayed in some report-related options.
+
 ## [0.9.3] - 2026-12-03
 
 - Fix an issue with nextest archive and Cargo 1.100's v2 `build-dir` layout. ([#538](https://github.com/taiki-e/cargo-llvm-cov/pull/538), thanks @LucaCappelletti94)
