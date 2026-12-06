@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-llvm-cov"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "build-context",
