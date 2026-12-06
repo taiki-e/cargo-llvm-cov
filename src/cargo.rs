@@ -71,7 +71,9 @@ impl Workspace {
             }
         }
 
-        let (target_dir, build_dir) = if let Some(mut target_dir) =
+        let (target_dir, build_dir) = if show_env {
+            (metadata.target_directory.clone(), metadata.build_directory().to_owned())
+        } else if let Some(mut target_dir) =
             env::var("CARGO_LLVM_COV_TARGET_DIR")?.map(Utf8PathBuf::from)
         {
             let mut base: Utf8PathBuf = env::current_dir()?.try_into()?;
@@ -85,8 +87,6 @@ impl Workspace {
                 target_dir.clone()
             };
             (target_dir, build_dir)
-        } else if show_env {
-            (metadata.target_directory.clone(), metadata.build_directory().to_owned())
         } else {
             // If we change RUSTFLAGS, all dependencies will be recompiled. Therefore,
             // use a subdirectory of the target directory as the actual target directory.

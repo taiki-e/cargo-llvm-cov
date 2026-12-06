@@ -12,6 +12,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+- `show-env` now ignores `CARGO_LLVM_COV_{TARGET,BUILD}_DIR` environment variables. Previously, these defaults were ignored while environment variables were respected, which caused confusion in nested calls.
+
 ## [0.9.4] - 2026-12-06
 
 - Add `--continuous-mode` flag to collect coverage from killed or crashed processes. ([#549](https://github.com/taiki-e/cargo-llvm-cov/pull/549))
