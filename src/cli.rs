@@ -210,6 +210,8 @@ pub(crate) struct BuildOptions {
     /// (--exclude is already contained in `cargo_args` field.)
     pub(crate) exclude_from_test: Vec<String>,
 
+    /// Write coverage counters continuously.
+    pub(crate) continuous_mode: bool,
     /// Enable branch coverage. (unstable)
     pub(crate) branch: bool,
     /// Enable mcdc coverage. (unstable)
@@ -966,6 +968,7 @@ impl Args {
         let mut no_cfg_coverage = false;
         let mut no_cfg_coverage_nightly = false;
         let mut dep_coverage = vec![];
+        let mut continuous_mode = false;
         let mut branch = false;
         let mut mcdc = false;
 
@@ -1159,6 +1162,7 @@ impl Args {
                 Long("open") => parse_flag!(report.open),
                 Long("summary-only") => parse_flag!(report.summary_only),
                 Long("skip-functions") => parse_flag!(report.skip_functions),
+                Long("continuous-mode") => parse_flag!(continuous_mode),
                 Long("branch") => parse_flag!(branch),
                 Long("mcdc") => parse_flag!(mcdc),
                 Long("output-path") => parse_opt!(report.output_path),
@@ -1426,6 +1430,7 @@ impl Args {
             | Subcommand::ShowEnv => {}
             Subcommand::Report { .. } | Subcommand::Clean => {
                 for (flag, passed) in [
+                    ("--continuous-mode", continuous_mode),
                     ("--no-cfg-coverage", no_cfg_coverage),
                     ("--no-cfg-coverage-nightly", no_cfg_coverage_nightly),
                     ("--no-rustc-wrapper", no_rustc_wrapper),
@@ -1695,6 +1700,7 @@ impl Args {
                         | !test.is_empty()
                         | !bench.is_empty(),
                     exclude_from_test,
+                    continuous_mode,
                     branch,
                     mcdc,
                     include_ffi,

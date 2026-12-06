@@ -18,6 +18,7 @@ This is a wrapper around rustc [`-C instrument-coverage`][instrument-coverage] a
 
 - [Usage](#usage)
   - [Basic usage](#basic-usage)
+  - [Collect coverage from killed processes](#collect-coverage-from-killed-processes)
   - [Merge coverages generated under different test conditions](#merge-coverages-generated-under-different-test-conditions)
   - [Get coverage of C/C++ code linked to Rust library/binary](#get-coverage-of-cc-code-linked-to-rust-librarybinary)
   - [Get coverage of external tests](#get-coverage-of-external-tests)
@@ -343,6 +344,9 @@ OPTIONS:
 
             Note that this does not fully compatible with doctest.
 
+        --continuous-mode
+            Write coverage counters continuously
+
         --include-ffi
             Include coverage of C/C++ code linked to Rust library/binary
 
@@ -458,6 +462,30 @@ When using these flags, it is recommended to first run `cargo llvm-cov clean --w
 cargo llvm-cov clean --workspace # remove artifacts that may affect the coverage results
 cargo llvm-cov --no-clean
 ```
+
+### Collect coverage from killed processes
+
+By default, a process writes coverage counters when it exits normally. To collect coverage from processes that killed by a signal (or crashed), enable LLVM's [continuous mode](https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program) to write coverage counters continuously, and wait for the child to exit before generating the report.
+
+```sh
+cargo llvm-cov --continuous-mode --test server
+```
+
+For nextest archives, pass `--continuous-mode` both to `nextest-archive` and to `nextest --archive-file`.
+
+When reusing build artifacts with `--no-clean`, `--no-report`, or `show-env`, run `cargo llvm-cov clean --workspace` once when switching modes.
+
+On Apple targets, the counters section not page-aligned by default (you will get "LLVM Profile Error: Counters section not page-aligned"), so set rustflags (and rustdocflags for doctests) to make the counters section page-aligned.
+With the default Apple linker driver:
+
+```sh
+RUSTFLAGS="-C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_cnts,0x4000 \
+           -C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_bits,0x4000 \
+           -C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_data,0x4000" \
+  cargo llvm-cov --continuous-mode --test server
+```
+
+(On Linux and Windows, this works without additional setup.)
 
 ### Merge coverages generated under different test conditions
 
