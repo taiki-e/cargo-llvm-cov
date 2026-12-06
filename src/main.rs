@@ -170,6 +170,10 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
                 flags.push("codegen-units=1");
             }
         }
+        if cx.args.build.continuous_mode {
+            flags.push("-C");
+            flags.push("llvm-args=--runtime-counter-relocation");
+        }
         if cx.args.build.mcdc {
             // Tracking issue: https://github.com/rust-lang/rust/issues/124144
             // TODO: Unstable MC/DC support has been removed in https://github.com/rust-lang/rust/pull/144999
@@ -206,10 +210,14 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
 
     // Set LLVM_PROFILE_FILE.
     {
-        let llvm_profile_file_name =
+        let mut enable_continuous_mode = cx.args.build.continuous_mode;
+        let mut llvm_profile_file_name =
             if let Some(llvm_profile_file_name) = env::var("LLVM_PROFILE_FILE_NAME")? {
                 if !llvm_profile_file_name.ends_with(".profraw") {
                     bail!("extension of LLVM_PROFILE_FILE_NAME must be 'profraw'");
+                }
+                if llvm_profile_file_name.as_str().split("%%").any(|s| s.contains("%c")) {
+                    enable_continuous_mode = false; // already enabled
                 }
                 llvm_profile_file_name
             } else {
@@ -242,6 +250,9 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
                 llvm_profile_file_name.push_str(".profraw");
                 llvm_profile_file_name
             };
+        if enable_continuous_mode {
+            llvm_profile_file_name = format!("%c{llvm_profile_file_name}");
+        }
         let llvm_profile_file = cx.ws.target_dir.join(llvm_profile_file_name);
         env.set("LLVM_PROFILE_FILE", llvm_profile_file.as_str())?;
     }
@@ -355,6 +366,11 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
         let clang_flags = " -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic";
         cflags.push_str(clang_flags);
         cxxflags.push_str(clang_flags);
+        if cx.args.build.continuous_mode {
+            let relocation = " -mllvm --runtime-counter-relocation";
+            cflags.push_str(relocation);
+            cxxflags.push_str(relocation);
+        }
         env.set(cflags_key, &cflags)?;
         env.set(cxxflags_key, &cxxflags)?;
     }

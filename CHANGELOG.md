@@ -12,6 +12,8 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+- Add `--continuous-mode` flag to collect coverage from killed or crashed processes. ([#549](https://github.com/taiki-e/cargo-llvm-cov/pull/549))
+
 - Fix an issue where warnings from `llvm-cov` were not displayed in some report-related options.
 
 ## [0.9.3] - 2026-12-03

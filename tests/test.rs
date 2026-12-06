@@ -12,7 +12,7 @@ use std::{
 };
 
 use build_context::RUSTC_MINOR_VERSION;
-use cargo_config2::Flags;
+use cargo_config2::{Config, Flags, ResolveOptions, cfg::TargetVendor};
 use fs_err as fs;
 use test_helper::cli::CommandExt as _;
 
@@ -120,6 +120,58 @@ fn bin_crate() {
     let name = "run";
     for (extension, args2) in test_set() {
         test_report(model, name, extension, Some("run"), &[args2, &["--", "1"]].concat(), &[]);
+    }
+}
+
+#[test]
+fn continuous_mode() {
+    if build_context::HOST == "aarch64-pc-windows-msvc" {
+        return; // hang
+    }
+    for (option, count) in [(None, 0), (Some("--continuous-mode"), 1)] {
+        let project = test_project("continuous_mode");
+        let mut cmd = cargo_llvm_cov_in("test", project.path());
+        if option.is_some() {
+            let env = std::env::vars_os()
+                .filter(|(k, _)| !cmd.get_envs().any(|(key, val)| key == k && val.is_none()));
+            let config =
+                Config::load_with_options(project.path(), ResolveOptions::default().env(env))
+                    .unwrap();
+            let targets = config.build_target_for_config(None::<&str>).unwrap();
+            let [target] = targets.as_slice() else { panic!("expected one target: {targets:?}") };
+            if config.cfg::<TargetVendor, _>(target).unwrap() == Some(TargetVendor::apple) {
+                let mut flags = config.rustflags(target).unwrap().unwrap_or_default();
+                let mut previous = "";
+                let custom_linker = flags.flags.iter().any(|arg| {
+                    let codegen = match previous {
+                        "-C" | "--codegen" => Some(arg.as_str()),
+                        _ => arg.strip_prefix("-C").or_else(|| arg.strip_prefix("--codegen=")),
+                    };
+                    previous = arg;
+                    matches!(
+                        codegen.and_then(|opt| opt.split_once('=')),
+                        Some(("linker" | "linker-flavor" | "linker_flavor", _))
+                    )
+                });
+                if config.linker(target).unwrap().is_some() || custom_linker {
+                    eprintln!(
+                        "skipping --continuous-mode because a custom Apple linker driver used"
+                    );
+                    continue;
+                }
+                for section in ["__llvm_prf_cnts", "__llvm_prf_bits", "__llvm_prf_data"] {
+                    flags.push(format!("-Clink-arg=-Wl,-sectalign,__DATA,{section},0x4000"));
+                }
+                cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.encode().unwrap());
+            }
+        }
+        let output = cmd
+            .args(option)
+            .args(["--test", "kill", "--text"])
+            .env_remove("LLVM_PROFILE_FILE_NAME")
+            .assert_success();
+        output.stdout_contains(format!(" {count}|    println!(\"ready\");"));
+        output.stdout_contains(" 0|        println!(\"received input\");");
     }
 }
 
@@ -796,6 +848,34 @@ fn show_env() {
 }
 
 #[test]
+fn show_env_continuous_mode() {
+    let project = test_project("continuous_mode");
+    let mut cmd = cargo_llvm_cov_in("show-env", project.path());
+    cmd.args(["--target", "x86_64-unknown-linux-gnu", "--no-rustc-wrapper", "--include-ffi"])
+        .env_remove("LLVM_PROFILE_FILE_NAME")
+        .env("CFLAGS_x86_64_unknown_linux_gnu", "")
+        .env("CXXFLAGS_x86_64_unknown_linux_gnu", "");
+    cmd.assert_success()
+        .stdout_not_contains("%c")
+        .stdout_not_contains("runtime-counter-relocation");
+    let output = cmd.arg("--continuous-mode").assert_success();
+    output.stdout_contains("%c").stdout_contains("llvm-args=--runtime-counter-relocation");
+    for key in ["CFLAGS_", "CXXFLAGS_"] {
+        let flags = output.stdout.lines().find(|line| line.starts_with(key)).unwrap();
+        assert!(flags.contains("-mllvm --runtime-counter-relocation"), "{flags}");
+    }
+    for (pattern, expected) in [
+        ("run-%p.profraw", "%crun-%p.profraw"),
+        ("run-%c-%p.profraw", "run-%c-%p.profraw"),
+        ("run-%%c-%p.profraw", "%crun-%%c-%p.profraw"),
+    ] {
+        cmd.env("LLVM_PROFILE_FILE_NAME", pattern)
+            .assert_success()
+            .stdout_contains(Path::new("target").join(expected).to_string_lossy());
+    }
+}
+
+#[test]
 fn invalid_arg() {
     for value in [
         "",
@@ -893,7 +973,7 @@ fn invalid_arg() {
             }
         }
         if !matches!(subcommand, "" | "test" | "run" | "nextest" | "nextest-archive" | "show-env") {
-            for arg in ["--no-cfg-coverage", "--no-cfg-coverage-nightly"] {
+            for arg in ["--continuous-mode", "--no-cfg-coverage", "--no-cfg-coverage-nightly"] {
                 cargo_llvm_cov(subcommand).arg(arg).assert_failure().stderr_contains(format!(
                     "{} is specific to",
                     arg.strip_suffix("=v").unwrap_or(arg)

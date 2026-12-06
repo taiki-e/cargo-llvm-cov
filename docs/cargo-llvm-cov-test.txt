@@ -293,6 +293,9 @@ OPTIONS:
 
             Note that this does not fully compatible with doctest.
 
+        --continuous-mode
+            Write coverage counters continuously
+
         --include-ffi
             Include coverage of C/C++ code linked to Rust library/binary
 
