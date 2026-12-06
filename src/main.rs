@@ -342,37 +342,37 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
 
     // Set env vars for FFI coverage.
     if cx.args.build.include_ffi {
-        // https://github.com/rust-lang/cc-rs/blob/1.0.73/src/lib.rs#L2347-L2365
+        // https://github.com/rust-lang/cc-rs/blob/cc-v1.5.0/src/lib.rs#L4387
         // Environment variables that use hyphens are not available in many environments, so we ignore them for now.
         let target_u = target_u_lower(cx.ws.target_for_config.triple());
         let cflags_key = &format!("CFLAGS_{target_u}");
         // Use std::env instead of crate::env to match cc-rs's behavior.
-        // https://github.com/rust-lang/cc-rs/blob/1.0.73/src/lib.rs#L2740
-        let mut cflags = match std::env::var(cflags_key) {
-            Ok(cflags) => cflags,
-            Err(_) => match std::env::var("TARGET_CFLAGS") {
-                Ok(cflags) => cflags,
-                Err(_) => std::env::var("CFLAGS").unwrap_or_default(),
+        // https://github.com/rust-lang/cc-rs/blob/cc-v1.5.0/src/lib.rs#L4326
+        let mut cflags = match std::env::var_os(cflags_key) {
+            Some(cflags) => cflags,
+            None => match std::env::var_os("TARGET_CFLAGS") {
+                Some(cflags) => cflags,
+                None => std::env::var_os("CFLAGS").unwrap_or_default(),
             },
         };
         let cxxflags_key = &format!("CXXFLAGS_{target_u}");
-        let mut cxxflags = match std::env::var(cxxflags_key) {
-            Ok(cxxflags) => cxxflags,
-            Err(_) => match std::env::var("TARGET_CXXFLAGS") {
-                Ok(cxxflags) => cxxflags,
-                Err(_) => std::env::var("CXXFLAGS").unwrap_or_default(),
+        let mut cxxflags = match std::env::var_os(cxxflags_key) {
+            Some(cxxflags) => cxxflags,
+            None => match std::env::var_os("TARGET_CXXFLAGS") {
+                Some(cxxflags) => cxxflags,
+                None => std::env::var_os("CXXFLAGS").unwrap_or_default(),
             },
         };
         let clang_flags = " -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic";
-        cflags.push_str(clang_flags);
-        cxxflags.push_str(clang_flags);
+        cflags.push(clang_flags);
+        cxxflags.push(clang_flags);
         if cx.args.build.continuous_mode {
             let relocation = " -mllvm --runtime-counter-relocation";
-            cflags.push_str(relocation);
-            cxxflags.push_str(relocation);
+            cflags.push(relocation);
+            cxxflags.push(relocation);
         }
-        env.set(cflags_key, &cflags)?;
-        env.set(cxxflags_key, &cxxflags)?;
+        env.set_os(cflags_key, &cflags)?;
+        env.set_os(cxxflags_key, &cxxflags)?;
     }
 
     // Set other env vars.
