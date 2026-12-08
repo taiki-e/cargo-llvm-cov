@@ -318,9 +318,9 @@ impl<'a> Context<'a> {
         // https://doc.rust-lang.org/nightly/cargo/reference/profiles.html#custom-profiles
         match self.args.cargo_profile.as_deref() {
             None if self.args.release => "release",
-            Some("release" | "bench") => "release",
+            Some("bench") => "release",
             None | Some("dev" | "test") => "debug",
-            Some(p) => p,
+            Some(p) => p, // "release" and "debug" are also handled here.
         }
     }
 
