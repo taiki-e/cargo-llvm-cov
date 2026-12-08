@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -111,10 +111,10 @@ impl Context {
             warn!("nextest archive may not work with Cargo build-dir");
         }
 
-        let (llvm_cov, llvm_profdata): (PathBuf, PathBuf) = match (
-            env::var_os("LLVM_COV").map(PathBuf::from),
-            env::var_os("LLVM_PROFDATA").map(PathBuf::from),
-        ) {
+        let llvm_cov_env = env::var_os("LLVM_COV").map(PathBuf::from);
+        let llvm_profdata_env = env::var_os("LLVM_PROFDATA").map(PathBuf::from);
+        let llvm_tools_overridden = llvm_cov_env.is_some() || llvm_profdata_env.is_some();
+        let (llvm_cov, llvm_profdata) = match (llvm_cov_env, llvm_profdata_env) {
             (Some(llvm_cov), Some(llvm_profdata)) => (llvm_cov, llvm_profdata),
             (llvm_cov_env, llvm_profdata_env) => {
                 if llvm_cov_env.is_some() {
@@ -201,6 +201,9 @@ impl Context {
             }
         };
 
+        if llvm_tools_overridden {
+            check_llvm_tool_versions(&ws, &llvm_cov, &llvm_profdata);
+        }
         if args.report.coverage_watermark.is_some() {
             let help = cmd!(&llvm_cov, "show", "--help")
                 .read()
@@ -303,6 +306,21 @@ impl Context {
 
     pub(crate) fn cargo(&self) -> ProcessBuilder {
         self.ws.cargo(self.args.verbose)
+    }
+
+    /// The name of the directory that the artifacts of the selected profile are written to.
+    pub(crate) fn profile_dir_name(&self) -> &str {
+        // https://doc.rust-lang.org/nightly/cargo/reference/profiles.html#custom-profiles
+        match self.args.cargo_profile.as_deref() {
+            None if self.args.release => "release",
+            Some("release" | "bench") => "release",
+            None | Some("dev" | "test") => "debug",
+            Some(p) => p,
+        }
+    }
+
+    pub(crate) fn target_dir_name(&self) -> Option<&str> {
+        self.args.target.as_ref().map(|_| self.ws.target_for_config.triple())
     }
 }
 
@@ -629,28 +647,79 @@ fn parse_llvm_tool_version(output: &str) -> Option<&str> {
     None
 }
 
+fn llvm_release(version: &str) -> &str {
+    // rustc -vV omits the -rust-<release> suffix printed by its bundled tools.
+    version.split_once("-rust-").map_or(version, |(release, _)| release)
+}
+
 fn versions_match(rustc: &str, cov: &str, profdata: &str) -> bool {
-    rustc == cov && cov == profdata
+    let rustc = llvm_release(rustc);
+    rustc == llvm_release(cov) && rustc == llvm_release(profdata)
 }
 
 fn rustc_llvm_version(ws: &Workspace) -> Option<String> {
-    let output = ws.rustc().args(["-vV"]).read().ok()?;
+    let output = ws.rustc().arg("-vV").read_optional()?;
     parse_rustc_llvm_version(&output).map(ToOwned::to_owned)
 }
 
-fn llvm_tool_version(name: &str) -> Option<String> {
-    let output = cmd!(name, "--version").read().ok()?;
+fn llvm_tool_version(cmd: &ProcessBuilder) -> Option<String> {
+    let output = cmd.read_optional()?;
     parse_llvm_tool_version(&output).map(ToOwned::to_owned)
 }
 
+fn llvm_profdata_version(profdata: &Path) -> Option<String> {
+    llvm_tool_version(&cmd!(profdata, "--version")).or_else(|| {
+        // Before LLVM 17, llvm-profdata only accepts --version on a subcommand.
+        llvm_tool_version(&cmd!(profdata, "merge", "--version"))
+    })
+}
+
+fn check_llvm_tool_versions(ws: &Workspace, cov: &Path, profdata: &Path) {
+    let Some(rustc) = rustc_llvm_version(ws) else { return };
+    let cov = llvm_tool_version(&cmd!(cov, "--version"));
+    let profdata = llvm_profdata_version(profdata);
+    let (cov, profdata) = (cov.as_deref(), profdata.as_deref());
+    if [cov, profdata].into_iter().flatten().all(|v| llvm_release(v) == llvm_release(&rustc)) {
+        return;
+    }
+    let cov = cov.unwrap_or("unknown");
+    let profdata = profdata.unwrap_or("unknown");
+    let versions = format!(
+        "LLVM version mismatch: rustc {rustc}, llvm-cov {cov}, and llvm-profdata {profdata}"
+    );
+    if llvm_versions_compatible(&rustc, cov, profdata) {
+        info!("{versions}; these versions are expected to be compatible");
+    } else {
+        warn!(
+            "{versions}; these versions are not known to be compatible and may not work as expected. \
+            see <https://github.com/taiki-e/cargo-llvm-cov#get-coverage-of-cc-code-linked-to-rust-librarybinary> for more"
+        );
+    }
+}
+
+fn llvm_versions_compatible(rustc: &str, cov: &str, profdata: &str) -> bool {
+    fn major(version: &str) -> Option<u32> {
+        version.split('.').next()?.parse().ok()
+    }
+    let (Some(rustc), Some(cov), Some(profdata)) = (major(rustc), major(cov), major(profdata))
+    else {
+        return false;
+    };
+    // NB: Sync with LLVM version table in README.md.
+    cov >= profdata
+        && [23..=23, 19..=22, 18..=18, 14..=17].iter().any(|range| {
+            range.contains(&rustc) && range.contains(&cov) && range.contains(&profdata)
+        })
+}
+
 fn find_llvm_tools_in_path(ws: &Workspace) -> Option<(PathBuf, PathBuf)> {
-    let Some(cov_version) = llvm_tool_version("llvm-cov") else {
+    let Some(cov_version) = llvm_tool_version(&cmd!("llvm-cov", "--version")) else {
         if term::verbose() {
             info!("fallback to PATH LLVM tools rejected: failed to get llvm-cov version");
         }
         return None;
     };
-    let Some(profdata_version) = llvm_tool_version("llvm-profdata") else {
+    let Some(profdata_version) = llvm_profdata_version(Path::new("llvm-profdata")) else {
         if term::verbose() {
             info!("fallback to PATH LLVM tools rejected: failed to get llvm-profdata version");
         }
@@ -679,7 +748,8 @@ fn find_llvm_tools_in_path(ws: &Workspace) -> Option<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Package, match_pkg_spec, parse_llvm_tool_version, parse_rustc_llvm_version, versions_match,
+        Package, llvm_versions_compatible, match_pkg_spec, parse_llvm_tool_version,
+        parse_rustc_llvm_version, versions_match,
     };
 
     #[test]
@@ -852,11 +922,17 @@ LLVM (http://llvm.org/):
     fn test_versions_match() {
         // Exact version match accepted
         assert!(versions_match("22.1.8", "22.1.8", "22.1.8"));
+        assert!(versions_match(
+            "23.1.5",
+            "23.1.5-rust-1.100.0-stable",
+            "23.1.5-rust-1.100.0-stable"
+        ));
 
         // Patch mismatch rejected
         assert!(!versions_match("22.1.8", "22.1.7", "22.1.8"));
         assert!(!versions_match("22.1.8", "22.1.8", "22.1.7"));
         assert!(!versions_match("22.1.7", "22.1.8", "22.1.8"));
+        assert!(!versions_match("23.1.5", "23.1.4-rust-1.100.0-stable", "23.1.5"));
 
         // Minor mismatch rejected
         assert!(!versions_match("22.1.8", "22.0.0", "22.0.0"));
@@ -864,5 +940,21 @@ LLVM (http://llvm.org/):
         // Major mismatch rejected
         assert!(!versions_match("22.1.8", "21.1.8", "21.1.8"));
         assert!(!versions_match("21.1.8", "22.1.8", "22.1.8"));
+    }
+
+    #[test]
+    fn test_llvm_versions_compatible() {
+        assert!(llvm_versions_compatible("14.0.0", "17.0.6", "17.0.6"));
+        assert!(llvm_versions_compatible("18.1.4", "18.1.8", "18.1.8"));
+        assert!(llvm_versions_compatible("22.1.0", "19.1.7", "19.1.7"));
+        assert!(llvm_versions_compatible("19.1.0", "22.1.8", "19.1.7"));
+        assert!(llvm_versions_compatible("23.1.5", "23.1.5-rust-1.100.1-stable", "23.1.4"));
+
+        assert!(!llvm_versions_compatible("17.0.6", "18.1.0", "18.1.0"));
+        assert!(!llvm_versions_compatible("18.1.8", "19.1.0", "19.1.0"));
+        assert!(!llvm_versions_compatible("22.1.8", "23.1.0", "23.1.0"));
+        assert!(!llvm_versions_compatible("24.0.0", "24.0.1", "24.0.1"));
+        assert!(!llvm_versions_compatible("22.1.8", "19.1.7", "22.1.8"));
+        assert!(!llvm_versions_compatible("22.1.8", "22.1.8", "unknown"));
     }
 }

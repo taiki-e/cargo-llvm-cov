@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   tidy:
-    uses: taiki-e/github-actions/.github/workflows/tidy.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/tidy.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
     permissions:
       security-events: write # for github/codeql-action/*
     with:
@@ -40,20 +40,20 @@ jobs:
       docs: false
   codeql:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/codeql.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/codeql.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
     permissions:
       security-events: write # for github/codeql-action/*
     with:
       language: rust
   miri:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
   msrv:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
   release-dry-run:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@64535e607ea2bc43571fe978adaf5dbe191a1926 # 2026.11.26
+    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
 
   test:
     needs: tidy
@@ -82,59 +82,17 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-      - uses: taiki-e/install-action@5b4d68e2e660441203ab128a23676f1e4faf1532 # v2.86.3
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           tool: rust@${{ matrix.rust }},cargo-hack,cargo-minimal-versions,nextest
           fallback: none
-      - uses: taiki-e/setup-cross-toolchain-action@12b7ad4acfa95a1476779d6c06699b96ec1691f8 # v1.42.0
+      - uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
         with:
           target: ${{ matrix.target }}
         if: matrix.target != ''
       - run: cargo test --workspace --all-features
-      # TODO: move this test to tests/test.rs
       - run: cargo install --path . --debug
-      - name: Test cargo llvm-cov nextest
-        run: |
-          unset RUSTFLAGS
-          if [[ -z "${TARGET}" ]]; then
-            TARGET=$(rustc -vV | grep -E '^host:' | cut -d' ' -f2)
-          fi
-          cargo llvm-cov nextest --text --fail-under-lines 50
-          cargo llvm-cov nextest --text --fail-under-lines 50 --profile default --cargo-profile dev
-          cargo llvm-cov nextest --text --fail-under-lines 50 --profile ci
-          cargo llvm-cov nextest --text --fail-under-lines 50 --profile ci --cargo-profile dev
-          cargo clean
-          cd -- ../real1
-          cargo llvm-cov nextest-archive --archive-file a.tar.zst
-          cargo llvm-cov nextest --archive-file a.tar.zst --text --fail-under-lines 70
-          cargo llvm-cov report --nextest-archive-file a.tar.zst --fail-under-lines 70
-          cargo clean
-          rm -- a.tar.zst
-          cargo llvm-cov nextest-archive --archive-file a.tar.zst --release
-          cargo llvm-cov nextest --archive-file a.tar.zst --text --fail-under-lines 70
-          cargo llvm-cov report --nextest-archive-file a.tar.zst --fail-under-lines 70
-          cargo clean
-          rm -- a.tar.zst
-          cargo llvm-cov nextest-archive --archive-file a.tar.zst --cargo-profile custom
-          cargo llvm-cov nextest --archive-file a.tar.zst --text --fail-under-lines 70
-          cargo llvm-cov report --nextest-archive-file a.tar.zst --fail-under-lines 70
-          cargo clean
-          rm -- a.tar.zst
-          cargo llvm-cov nextest-archive --archive-file a.tar.zst --target "${TARGET}"
-          cargo llvm-cov nextest --archive-file a.tar.zst --text --fail-under-lines 70
-          cargo llvm-cov report --nextest-archive-file a.tar.zst --fail-under-lines 70
-          cargo clean
-          rm -- a.tar.zst
-          cd -- ../build_dir
-          cargo llvm-cov nextest --text --fail-under-lines 100
-          cargo llvm-cov nextest --text --fail-under-lines 100 --profile default --cargo-profile dev
-          cargo llvm-cov nextest --text --fail-under-lines 100 --profile ci
-          cargo llvm-cov nextest --text --fail-under-lines 100 --profile ci --cargo-profile dev
-          cargo clean
-        env:
-          TARGET: ${{ matrix.target }}
-        working-directory: tests/fixtures/crates/bin_crate
-      - name: Test nightly-specific options, old Cargo compatibility
+      - name: Test minimum runnable Cargo version (1.60)
         run: |
           retry() {
             for i in {1..10}; do
@@ -150,25 +108,6 @@ jobs:
           if [[ -z "${TARGET}" ]]; then
             TARGET=$(rustc -vV | grep -E '^host:' | cut -d' ' -f2)
           fi
-
-          # Test nightly-specific options
-          retry git clone --depth 1 https://github.com/taiki-e/easytime.git
-          pushd -- easytime >/dev/null
-          cargo llvm-cov test --doctests --text --fail-under-lines 30
-          popd >/dev/null
-          pushd -- tests/fixtures/crates/cargo_config >/dev/null
-          # TODO: --fail-under-branches?
-          cargo llvm-cov test --branch --text --fail-under-lines 80
-          # TODO: Unstable MC/DC support has been removed in https://github.com/rust-lang/rust/pull/144999
-          # cargo llvm-cov test --mcdc --text --fail-under-lines 80
-          popd >/dev/null
-          pushd -- easytime >/dev/null
-          cargo llvm-cov test --branch --doctests --text --fail-under-lines 30
-          # TODO: Unstable MC/DC support has been removed in https://github.com/rust-lang/rust/pull/144999
-          # cargo llvm-cov test --mcdc --doctests --text --fail-under-lines 30
-          popd >/dev/null
-
-          # Test minimum runnable Cargo version.
           case "${TARGET}" in
             *-windows-gnullvm) ;; # target unavailable on Rust 1.60.
             *)
@@ -176,6 +115,7 @@ jobs:
               if [[ -n "${TARGET}" ]]; then
                 retry rustup +1.60 target add "${TARGET}"
               fi
+              retry git clone --depth 1 https://github.com/taiki-e/easytime.git
               pushd -- easytime >/dev/null
               cargo clean
               cargo +1.60 llvm-cov test --fail-under-lines 30
@@ -185,12 +125,6 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         if: startsWith(matrix.rust, 'nightly')
-      - name: Test --dep-coverage
-        run: |
-          cargo llvm-cov --bins --dep-coverage=regex --fail-under-lines 2 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex-syntax --fail-under-lines 20 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex --fail-under-lines 2 -- regex_vec
-          cargo llvm-cov --bins --dep-coverage=regex,regex-syntax --fail-under-lines 20 -- regex_vec
       - run: cargo hack build --workspace --no-private --feature-powerset --no-dev-deps
       - run: cargo minimal-versions build --workspace --no-private --detach-path-deps=skip-exact --all-features
         # TODO(windows-gnullvm): winapi 0.3.5 (dep of old version of termcolor)
@@ -435,7 +369,7 @@ jobs:
   #   timeout-minutes: 60
   #   steps:
   #     - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-  #     - uses: taiki-e/install-action@5b4d68e2e660441203ab128a23676f1e4faf1532 # v2.86.3
+  #     - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
   #       with:
   #         tool: rust@${{ matrix.rust }},nextest
   #         fallback: none
@@ -460,6 +394,70 @@ jobs:
   #         cargo llvm-cov report --doctests --lcov --output-path lcov.info
   #         popd >/dev/null
 
+  test-wsl2:
+    needs: tidy
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: build-essential ca-certificates curl
+      - name: Test
+        shell: wsl-bash_Ubuntu-24.04 {0} # zizmor: ignore[misfeature] used for compatibility testing
+        env:
+          WSLENV: CARGO_INCREMENTAL:CARGO_NET_GIT_FETCH_WITH_CLI:CARGO_NET_RETRY:CARGO_TERM_COLOR:RUST_BACKTRACE:RUSTFLAGS:RUSTUP_MAX_RETRIES:CARGO_LLVM_COV_DENY_WARNINGS
+        run: |
+          set -CeEuxo pipefail
+          retry() {
+            for i in {1..10}; do
+              if "$@"; then
+                return 0
+              else
+                sleep "${i}"
+              fi
+            done
+            "$@"
+          }
+          retry curl --proto '=https' --tlsv1.2 -fsSL --retry 10 -o rustup-init https://sh.rustup.rs
+          chmod +x ./rustup-init
+          retry ./rustup-init -y --profile minimal --default-toolchain nightly --no-modify-path --component llvm-tools-preview
+          export PATH="${HOME}/.cargo/bin:${PATH}"
+          cargo install --path . --locked --debug
+          # https://github.com/taiki-e/cargo-llvm-cov/issues/316
+          cargo llvm-cov test --manifest-path tests/fixtures/crates/bin_crate/Cargo.toml --lcov --fail-under-lines 70
+          # https://github.com/taiki-e/cargo-llvm-cov/issues/342
+          cargo llvm-cov test --manifest-path tests/fixtures/crates/doctests/Cargo.toml --doc --fail-under-lines 30
+
+  test-linker:
+    needs: tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        with:
+          tool: rust@stable,mold,wild
+          fallback: none
+      - run: cargo install --path . --locked --debug
+      - name: Test mold
+        run: |
+          export RUSTFLAGS="${RUSTFLAGS} -C link-arg=-fuse-ld=mold"
+          cargo llvm-cov test --fail-under-lines 70
+          readelf -p .comment target/llvm-cov-target/debug/bin_crate | grep -F 'mold '
+          cargo clean
+        working-directory: tests/fixtures/crates/bin_crate
+      - name: Test wild
+        run: |
+          export RUSTFLAGS="${RUSTFLAGS} -C link-arg=--ld-path=wild"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang
+          cargo llvm-cov test --fail-under-lines 70
+          readelf -p .comment target/llvm-cov-target/debug/bin_crate | grep -F 'Wild '
+          cargo clean
+        working-directory: tests/fixtures/crates/bin_crate
+
   test-llvm:
     needs: tidy
     strategy:
@@ -483,7 +481,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-      - uses: taiki-e/install-action@5b4d68e2e660441203ab128a23676f1e4faf1532 # v2.86.3
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           tool: rust@stable
           fallback: none

@@ -7,8 +7,8 @@
 use std::{
     collections::{BTreeSet, HashMap},
     ffi::{OsStr, OsString},
-    io::{self, BufRead as _, BufWriter, Read as _, Write as _},
-    path::Path,
+    io::{self, BufRead as _, BufWriter, Write as _},
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -263,112 +263,241 @@ fn merge_profraw(cx: &Context) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct BinariesMetadata {
+    rust_build_meta: RustBuildMeta,
+    rust_binaries: HashMap<String, Binary>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct RustBuildMeta {
+    #[serde(default)]
+    target_directory: String,
+    build_directory: Option<String>,
+    base_output_directories: Vec<String>,
+    #[serde(default)]
+    non_test_binaries: HashMap<String, Vec<Binary>>,
+    #[serde(default)]
+    build_script_out_dirs: HashMap<String, String>,
+    #[serde(default)]
+    linked_paths: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+struct Binary {
+    #[serde(alias = "binary-name")]
+    name: Option<String>,
+    #[serde(rename = "package-id")]
+    package_id: Option<String>,
+    #[serde(alias = "binary-path")]
+    path: String,
+}
+enum ArchiveOwner {
+    Workspace,
+    Foreign(String),
+    Unknown,
+}
+struct ArchiveOutputs {
+    binaries: HashMap<PathBuf, ArchiveOwner>,
+    generated: BTreeSet<PathBuf>,
+    linked: BTreeSet<PathBuf>,
+}
+impl BinariesMetadata {
+    fn from_archive(path: &str) -> Result<Self> {
+        let read_error = || format!("failed to read nextest archive `{path}`");
+        let decoder =
+            ruzstd::decoding::StreamingDecoder::new(fs::open(path)?).with_context(read_error)?;
+        for entry in Archive::new(decoder).entries().with_context(read_error)? {
+            let entry = entry.with_context(read_error)?;
+            if entry.path()?.ends_with("target/nextest/binaries-metadata.json") {
+                return serde_json::from_reader(io::BufReader::new(entry)).with_context(|| {
+                    format!("failed to parse binaries-metadata.json in nextest archive {path:?}")
+                });
+            }
+        }
+        bail!("not found binaries-metadata.json in nextest archive {path:?}");
+    }
+
+    fn read(root: &Utf8Path) -> Option<Self> {
+        let file = fs::open(root.join("nextest/binaries-metadata.json")).ok()?;
+        serde_json::from_reader(io::BufReader::new(file)).ok()
+    }
+
+    fn unit_outputs(&self, ws: &Workspace, root: &Utf8Path) -> ArchiveOutputs {
+        #[derive(Deserialize)]
+        struct CargoMetadata {
+            workspace_root: String,
+            workspace_members: BTreeSet<String>,
+            packages: Vec<ArchivePackage>,
+        }
+        #[derive(Deserialize)]
+        struct ArchivePackage {
+            id: String,
+            name: String,
+            manifest_path: String,
+        }
+
+        let members: HashMap<_, _> = ws
+            .metadata
+            .workspace_members
+            .iter()
+            .map(|&id| {
+                let pkg = &ws.metadata[id];
+                (&*pkg.name, pkg)
+            })
+            .collect();
+        let mut owners = HashMap::new();
+        if let Some(cargo) =
+            fs::open(root.join("nextest/cargo-metadata.json")).ok().and_then(|file| {
+                serde_json::from_reader::<_, CargoMetadata>(io::BufReader::new(file)).ok()
+            })
+        {
+            let original_root = PathBuf::from(cargo.workspace_root.replace('\\', "/"));
+            for pkg in cargo.packages {
+                let original_manifest = PathBuf::from(pkg.manifest_path.replace('\\', "/"));
+                let manifest = match original_manifest.strip_prefix(&original_root) {
+                    Ok(rel) => ws.metadata.workspace_root.as_std_path().join(rel),
+                    Err(_) => original_manifest,
+                };
+                let current = members.get(&*pkg.name).filter(|p| {
+                    cargo.workspace_members.contains(&pkg.id)
+                        && p.manifest_path.as_std_path() == manifest
+                });
+                owners.insert(pkg.id, (pkg.name, current.copied()));
+            }
+        }
+        let meta = &self.rust_build_meta;
+        let original =
+            meta.build_directory.as_ref().unwrap_or(&meta.target_directory).replace('\\', "/");
+        let mut binaries = HashMap::new();
+        let mut insert = |bin: &Binary, id: Option<&String>, prefix: Option<&str>| {
+            let path = bin.path.replace('\\', "/");
+            let mut rel = Path::new(&path);
+            if let Some(prefix) = prefix {
+                let Ok(path) = rel.strip_prefix(prefix) else { return };
+                rel = path;
+            }
+            if rel.as_os_str().is_empty()
+                || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return;
+            }
+            let owner = match id.and_then(|id| owners.get(id)) {
+                Some((_, Some(pkg)))
+                    if pkg.targets.iter().any(|t| bin.name.as_deref() == Some(&*t.name)) =>
+                {
+                    ArchiveOwner::Workspace
+                }
+                Some((_, Some(_))) if bin.name.is_none() => ArchiveOwner::Unknown,
+                Some((name, _)) => ArchiveOwner::Foreign(name.clone()),
+                None => ArchiveOwner::Unknown,
+            };
+            binaries.insert(root.as_std_path().join(rel), owner);
+        };
+        // Only test binary paths include the producer's original build directory.
+        for test in self.rust_binaries.values() {
+            insert(test, test.package_id.as_ref(), Some(&original));
+        }
+        for (id, bins) in &meta.non_test_binaries {
+            for bin in bins {
+                insert(bin, Some(id), None);
+            }
+        }
+        let relocate = |path: &String| root.as_std_path().join(path.replace('\\', "/"));
+        ArchiveOutputs {
+            binaries,
+            generated: meta.build_script_out_dirs.values().map(relocate).collect(),
+            linked: meta.linked_paths.iter().map(relocate).collect(),
+        }
+    }
+}
+
+impl ArchiveOutputs {
+    fn is_coverage_object(&self, cx: &Context, file: &Path, build: &Path) -> bool {
+        if let Some(owner) = self.binaries.get(file) {
+            // A local build may have replaced an archived binary in place.
+            return match owner {
+                ArchiveOwner::Foreign(name) => {
+                    cx.args.dep_coverage.contains(name) || file.with_extension("d").is_file()
+                }
+                ArchiveOwner::Workspace | ArchiveOwner::Unknown => true,
+            };
+        }
+        let Some(out) = file
+            .ancestors()
+            .find(|dir| dir.ends_with("out") && dir.ancestors().nth(3) == Some(build))
+        else {
+            return true;
+        };
+        // A local build can add binaries to an extracted archive.
+        if fs::has_compiler_dep_info(out.parent().unwrap()) {
+            return true;
+        }
+        // Nextest copies files directly inside linked library search directories. A linked
+        // subdirectory does not make the enclosing Cargo compilation unit a build-script output.
+        if file.parent().is_some_and(|dir| self.linked.contains(dir)) {
+            return false;
+        }
+        // archive.include and overlaid archives can supply instrumented objects that
+        // the surviving metadata does not list. Check each such file independently.
+        cmd!(
+            &cx.llvm_cov,
+            "report",
+            "-instr-profile",
+            &cx.ws.profdata_file,
+            "-ignore-filename-regex=.",
+            "-object",
+            file
+        )
+        .read_optional()
+        .is_some()
+    }
+}
+
 fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     fn walk_target_dir<'a>(
         cx: &'a Context,
-        build_script_v1_layout_re: &'a RegexVec,
-        build_script_v2_layout_re: &'a RegexVec,
         target_dir: &Utf8Path,
+        archive_outputs: Option<&'a ArchiveOutputs>,
     ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
-        let build_dir = target_dir.join("build"); // <target>/{debug,release}/build
+        let build_dir = target_dir.join("build");
         WalkDir::new(target_dir)
             .into_iter()
-            .filter_entry(move |e| {
-                let p = e.path();
-                // Note that Cargo has 2 file layouts. At the time of writing v2 is still unstable
-                // but planned to replace the v1 layout.
-                // v1: https://github.com/rust-lang/cargo/blob/0.85.0/src/cargo/core/compiler/layout.rs.
-                // v2: https://github.com/rust-lang/cargo/blob/592bc40115849f2f16855f4adb6cc795c208765b/src/cargo/core/compiler/layout.rs
-                if p.is_dir()
-                    && p.file_name().is_some_and(|f| {
-                        f == "incremental" || f == ".fingerprint" || f == "fingerprint"
-                    })
-                {
-                    // Ignore incremental compilation related files and Cargo fingerprints
-                    return false;
-                }
-                if let (Some(stem), Some(parent)) = (p.file_stem(), p.parent()) {
-                    if parent.starts_with(&build_dir) {
-                        if p.is_dir() && p.file_name().is_some_and(|f| f == "out") {
-                            if !is_v2_layout_unit_dir(parent, build_dir.as_std_path()) {
-                                // In the v1 layout, `out` is always the build script $OUT_DIR
-                                // which we don't care about.
-                                return false;
-                            }
-                            // In the v2 layout, `out` is generic. A `run` dir marks the
-                            // build script execution unit.
-                            if parent.join("run").exists() {
-                                return false;
-                            }
-                        }
-
-                        if stem == "build-script-build"
-                            || stem == "build_script_build"
-                            || stem.to_str().unwrap_or_default().starts_with("build_script_build-")
-                        {
-                            if cx.args.report.include_build_script {
-                                let is_v2_layout =
-                                    parent.parent().unwrap().join("fingerprint").exists();
-                                if is_v2_layout {
-                                    let dir = parent.to_string_lossy();
-                                    if !build_script_v2_layout_re.is_match(&dir) {
-                                        return false;
-                                    }
-                                } else {
-                                    // TODO: use os_str_to_str?
-                                    let dir = parent.file_name().unwrap().to_string_lossy();
-                                    if !build_script_v1_layout_re.is_match(&dir) {
-                                        return false;
-                                    }
-                                }
-                            } else {
-                                return false;
-                            }
-                        }
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if entry.file_type().is_dir() {
+                    if path.parent() == Some(build_dir.as_std_path()) {
+                        // A v2 package can itself be named out, fingerprint, or incremental.
+                        return true;
                     }
+                    if path.ends_with("incremental")
+                        || path.ends_with(".fingerprint")
+                        || path.ends_with("fingerprint")
+                    {
+                        return false;
+                    }
+                    if path.starts_with(&build_dir) && path.ends_with("out") {
+                        // v1 out directories and v2 execution units hold build script outputs.
+                        let unit = path.parent().unwrap();
+                        return is_v2_layout_unit_dir(unit, build_dir.as_std_path())
+                            && !unit.join("run").exists()
+                            && !archive_outputs.is_some_and(|o| o.generated.contains(path));
+                    }
+                    return true;
                 }
-                true
+                let Some(pkg) =
+                    build_script_package(path, build_dir.as_std_path(), archive_outputs)
+                else {
+                    return true;
+                };
+                cx.args.report.include_build_script
+                    && cx
+                        .workspace_members
+                        .included
+                        .iter()
+                        .any(|&id| &*cx.ws.metadata[id].name == pkg)
             })
             .filter_map(Result::ok)
-    }
-    fn is_object(cx: &Context, f: &Path) -> bool {
-        let ext = f.extension().unwrap_or_default();
-        // We check extension instead of using is_executable crate because it always return true on WSL:
-        // - https://github.com/taiki-e/cargo-llvm-cov/issues/316
-        // - https://github.com/taiki-e/cargo-llvm-cov/issues/342
-        if ext == "d"
-            || ext == "rlib"
-            || ext == "rmeta"
-            || f.ends_with(".cargo-lock")
-            || f.ends_with(".cargo-build-lock")
-        {
-            return false;
-        }
-        if cx.ws.target_is_windows
-            && !(ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll"))
-        {
-            return false;
-        }
-        // Using std::fs instead of crate::fs is okay here since we ignore error contents
-        #[allow(clippy::disallowed_methods)]
-        let Ok(metadata) = std::fs::metadata(f) else {
-            return false;
-        };
-        if !metadata.is_file() {
-            return false;
-        }
-        if cx.ws.target_is_windows {
-            true
-        } else {
-            #[cfg(unix)]
-            {
-                // This is useless on WSL, but check for others just in case.
-                use std::os::unix::fs::PermissionsExt as _;
-                metadata.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            true
-        }
     }
     /// Make the path relative if it's a descendent of the current working dir, otherwise just return
     /// the original path
@@ -377,127 +506,72 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     }
 
     let re = pkg_hash_re(cx)?;
-    let build_script_v1_layout_re = build_script_hash_v1_layout_re(cx);
-    let build_script_v2_layout_re = build_script_hash_v2_layout_re(cx);
     let mut files = vec![];
     let mut searched_dir = String::new();
     // To support testing binary crate like tests that use the CARGO_BIN_EXE
     // environment variable, pass all compiled executables.
     // This is not the ideal way, but the way unstable book says it is cannot support them.
     // https://doc.rust-lang.org/nightly/rustc/instrument-coverage.html#tips-for-listing-the-binaries-automatically
-    let mut target_dir = cx.ws.target_dir.clone();
-    let build_dir = cx.ws.build_dir.clone();
-    let mut auto_detect_profile = false;
-    if cx.args.subcommand.read_nextest_archive() {
-        // TODO: build-dir
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        struct BinariesMetadata {
-            rust_build_meta: RustBuildMeta,
-        }
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        struct RustBuildMeta {
-            base_output_directories: Vec<String>,
-        }
-        target_dir.push("target");
+    let mut profiles = vec![];
+    let archive_outputs = if cx.args.subcommand.read_nextest_archive() {
+        let root = cx.ws.target_dir.join("target");
         let archive_file = cx.args.nextest_archive_file.as_ref().unwrap();
-        let file = fs::open(archive_file)?; // TODO: Buffering?
-        let read_error = || format!("failed to read from file `{archive_file}`");
-        let decoder = ruzstd::decoding::StreamingDecoder::new(file).with_context(read_error)?;
-        let mut archive = Archive::new(decoder);
-        let mut binaries_metadata = vec![];
-        for entry in archive.entries().with_context(read_error)? {
-            let mut entry = entry.with_context(read_error)?;
-            let path = entry.path()?;
-            if path.ends_with("target/nextest/binaries-metadata.json") {
-                entry.read_to_end(&mut binaries_metadata).with_context(read_error)?;
-                break;
-            }
+        let metadata = BinariesMetadata::from_archive(archive_file)?;
+        let bases = &metadata.rust_build_meta.base_output_directories;
+        if bases.is_empty() {
+            bail!("no base output directories in nextest archive {archive_file:?}");
         }
-        if binaries_metadata.is_empty() {
-            bail!("not found binaries-metadata.json in nextest archive {archive_file:?}");
-        }
-        match serde_json::from_slice::<BinariesMetadata>(&binaries_metadata) {
-            // TODO: what multiple base_output_directories means?
-            Ok(binaries_metadata)
-                if binaries_metadata.rust_build_meta.base_output_directories.len() == 1 =>
+        // Nextest can record both host and cross-target profile directories.
+        for base in bases {
+            let base = Utf8Path::new(base);
+            if base.as_str().is_empty()
+                || !base
+                    .as_std_path()
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
             {
-                target_dir.push(&binaries_metadata.rust_build_meta.base_output_directories[0]);
-                auto_detect_profile = true;
+                bail!("invalid base output directory {base:?} in nextest archive {archive_file:?}");
             }
-            res => {
-                bail!(
-                    "found binaries-metadata.json in nextest archive {archive_file:?}, but has unsupported or incompatible format: {res:?}"
-                );
-            }
+            profiles.push((root.join(base), None));
         }
-    }
-
-    let mut collect_target_dir = |mut target_dir: Utf8PathBuf,
-                                  mut build_dir: Option<Utf8PathBuf>|
-     -> Result<()> {
-        if !auto_detect_profile {
-            // https://doc.rust-lang.org/nightly/cargo/reference/profiles.html#custom-profiles
-            let profile = match cx.args.cargo_profile.as_deref() {
-                None if cx.args.release => "release",
-                Some("release" | "bench") => "release",
-                None | Some("dev" | "test") => "debug",
-                Some(p) => p,
-            };
-            target_dir.push(profile);
-            if let Some(build_dir) = &mut build_dir {
-                build_dir.push(profile);
-            }
+        Some(metadata.unit_outputs(&cx.ws, &root))
+    } else {
+        // Proc macros and build scripts may be built for the host during a cross build.
+        for target in cx.target_dir_name().into_iter().chain([""]) {
+            let profile = Utf8Path::new(target).join(cx.profile_dir_name());
+            let build_dir = cx.ws.build_dir.as_ref().map(|dir| dir.join(&profile));
+            profiles.push((cx.ws.target_dir.join(profile), build_dir));
         }
-        for f in
-            walk_target_dir(cx, &build_script_v1_layout_re, &build_script_v2_layout_re, &target_dir)
-        {
-            let f = f.path();
-            if is_object(cx, f) {
-                if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
-                    if re.is_match(file_stem) {
-                        files.push(make_relative(cx, f).to_owned().into_os_string());
-                    }
-                }
-            }
-        }
-        searched_dir.push_str(target_dir.as_str());
-        if let Some(build_dir) = &build_dir {
-            if target_dir != *build_dir {
-                for f in walk_target_dir(
-                    cx,
-                    &build_script_v1_layout_re,
-                    &build_script_v2_layout_re,
-                    build_dir,
-                ) {
-                    let f = f.path();
-                    if is_object(cx, f) {
-                        if let Some(file_stem) = fs::file_stem_recursive(f).unwrap().to_str() {
-                            if re.is_match(file_stem) {
-                                files.push(make_relative(cx, f).to_owned().into_os_string());
-                            }
-                        }
-                    }
-                }
-                searched_dir.push(',');
-                searched_dir.push_str(build_dir.as_str());
-            }
-        }
-        Ok(())
+        // A manually extracted archive has the same metadata under the target dir.
+        BinariesMetadata::read(&cx.ws.target_dir)
+            .map(|meta| meta.unit_outputs(&cx.ws, &cx.ws.target_dir))
     };
-    // Check both host and target because proc-macro and build script are built for host.
-    // https://doc.rust-lang.org/nightly/cargo/reference/build-cache.html
-    if let Some(target) = &cx.args.target {
-        let mut target_dir = target_dir.clone();
-        let mut build_dir = build_dir.clone();
-        target_dir.push(target);
-        if let Some(build_dir) = &mut build_dir {
-            build_dir.push(target);
+
+    for (target_dir, build_dir) in profiles {
+        let mut collect = |dir: &Utf8Path, archive: Option<&ArchiveOutputs>| {
+            let build = dir.join("build");
+            for entry in walk_target_dir(cx, dir, archive) {
+                let file = entry.path();
+                let name_matches = fs::file_stem_recursive(file)
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|stem| re.is_match(stem));
+                if !name_matches || !fs::is_object(file, cx.ws.target_is_windows) {
+                    continue;
+                }
+                if archive.is_none_or(|a| a.is_coverage_object(cx, file, build.as_std_path())) {
+                    files.push(make_relative(cx, file).as_os_str().to_owned());
+                }
+            }
+            if !searched_dir.is_empty() {
+                searched_dir.push(',');
+            }
+            searched_dir.push_str(dir.as_str());
+        };
+        collect(&target_dir, archive_outputs.as_ref());
+        if let Some(build_dir) = build_dir.filter(|dir| *dir != target_dir) {
+            collect(&build_dir, None);
         }
-        collect_target_dir(target_dir, build_dir)?;
     }
-    collect_target_dir(target_dir, build_dir)?;
 
     if cx.args.doctests {
         for f in glob::glob(
@@ -507,7 +581,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         )?
         .filter_map(Result::ok)
         {
-            if is_object(cx, &f) {
+            if fs::is_object(&f, cx.ws.target_is_windows) {
                 files.push(make_relative(cx, &f).to_owned().into_os_string());
             }
         }
@@ -532,19 +606,14 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
             if !trybuild_targets.is_empty() {
                 let re = Regex::new(&format!("^({})(-[0-9a-f]+)?$", trybuild_targets.join("|")))
                     .unwrap();
-                for entry in walk_target_dir(
-                    cx,
-                    &build_script_v1_layout_re,
-                    &build_script_v2_layout_re,
-                    &trybuild_target_dir,
-                ) {
+                for entry in walk_target_dir(cx, &trybuild_target_dir, None) {
                     let path = make_relative(cx, entry.path());
                     if let Some(file_stem) = fs::file_stem_recursive(path).unwrap().to_str() {
                         if re.is_match(file_stem) {
                             continue;
                         }
                     }
-                    if is_object(cx, path) {
+                    if fs::is_object(path, cx.ws.target_is_windows) {
                         files.push(path.to_owned().into_os_string());
                     }
                 }
@@ -555,7 +624,7 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
         Ok(())
     };
     // Check both host and target because proc-macro and build script are built for host.
-    if let Some(target) = &cx.args.target {
+    if let Some(target) = cx.target_dir_name() {
         let mut trybuild_target_dir = trybuild_target_dir.clone();
         trybuild_target_dir.push(target);
         collect_trybuild_target_dir(trybuild_target_dir)?;
@@ -566,14 +635,9 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     let ui_test_target_dir = cx.ws.ui_test_target_dir();
     let mut collect_ui_test_target_dir = |ui_test_target_dir: Utf8PathBuf| -> Result<()> {
         if ui_test_target_dir.is_dir() {
-            for entry in walk_target_dir(
-                cx,
-                &build_script_v1_layout_re,
-                &build_script_v2_layout_re,
-                &ui_test_target_dir,
-            ) {
+            for entry in walk_target_dir(cx, &ui_test_target_dir, None) {
                 let path = make_relative(cx, entry.path());
-                if is_object(cx, path) {
+                if fs::is_object(path, cx.ws.target_is_windows) {
                     files.push(path.to_owned().into_os_string());
                 }
             }
@@ -623,29 +687,41 @@ fn pkg_hash_re(cx: &Context) -> Result<RegexVec> {
     re.build()
 }
 
-fn build_script_hash_v1_layout_re(cx: &Context) -> RegexVec {
-    let mut re = RegexVecBuilder::new("^(", ")-[0-9a-f]+$");
-    for &id in &cx.workspace_members.included {
-        re.or(&cx.ws.metadata[id].name);
+// Cargo v1 stores its build script in build/<package>-<hash>/, and v2 stores it in
+// build/<package>/<hash>/out/ alongside the same layout used for ordinary compilation units.
+fn build_script_package<'a>(
+    file: &'a Path,
+    build: &Path,
+    archive: Option<&ArchiveOutputs>,
+) -> Option<&'a str> {
+    let stem = file.file_stem()?.to_str()?;
+    if !(stem.starts_with("build-script-") || stem.starts_with("build_script_")) {
+        return None;
     }
-    re.build().unwrap()
-}
-
-fn build_script_hash_v2_layout_re(cx: &Context) -> RegexVec {
-    let mut re = build_script_hash_v2_layout_re_builder();
-    for &id in &cx.workspace_members.included {
-        re.or(&cx.ws.metadata[id].name);
+    let parent = file.parent()?;
+    let mut parts = parent.strip_prefix(build).ok()?.iter();
+    let package = parts.next()?.to_str()?;
+    let is_hash = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_hexdigit);
+    let Some(hash) = parts.next() else {
+        let (name, hash) = package.rsplit_once('-')?;
+        return is_hash(hash.as_bytes()).then_some(name);
+    };
+    if parts.as_path() != Path::new("out") || !is_hash(hash.as_encoded_bytes()) {
+        return None;
     }
-    re.build().unwrap()
-}
-
-fn build_script_hash_v2_layout_re_builder() -> RegexVecBuilder {
-    // TODO: Use `std::path::SEPARATORS_STR` once it is stable.
-    if cfg!(windows) {
-        RegexVecBuilder::new(r"build[/\\](", r")[/\\][0-9a-f]+[/\\]out$")
-    } else {
-        RegexVecBuilder::new("build/(", ")/[0-9a-f]+/out$")
-    }
+    // In v2 a regular bin or test target can also have a build_script_* name.
+    let is_script = match fs::read_dir(parent.with_file_name("fingerprint")) {
+        Ok(entries) => entries
+            .flatten()
+            .any(|entry| entry.file_name().as_encoded_bytes().starts_with(b"dep-build-script-")),
+        // Nextest omits fingerprints. Recorded binaries and hashed test harnesses from an
+        // overlaid archive are still identifiable.
+        Err(_) => {
+            !archive.is_some_and(|o| o.binaries.contains_key(file))
+                && !stem.rsplit_once('-').is_some_and(|(_, suffix)| suffix == hash)
+        }
+    };
+    is_script.then_some(package)
 }
 
 /// Collects metadata for packages generated by trybuild. If the trybuild test
@@ -804,7 +880,7 @@ impl ReportFormat {
             if term::verbose() {
                 status!("Running", "{cmd}");
             }
-            let lcov = cmd.read()?;
+            let lcov = cmd.read_with_stderr()?;
             // Convert to XML
             let cdata = lcov2cobertura::parse_lines(
                 lcov.as_bytes().lines(),
@@ -833,7 +909,7 @@ impl ReportFormat {
             if term::verbose() {
                 status!("Running", "{cmd}");
             }
-            let cov = cmd.read()?;
+            let cov = cmd.read_with_stderr()?;
             let cov: LlvmCovJsonExport = serde_json::from_str(&cov)?;
             let cov = CodeCovJsonExport::from_llvm_cov_json_export(cov, ignore_filename_regex);
             let out = serde_json::to_string(&cov)?;
@@ -854,7 +930,7 @@ impl ReportFormat {
                 status!("Running", "{cmd}");
             }
 
-            let out = cmd.read()?;
+            let out = cmd.read_with_stderr()?;
             if self == Self::Json {
                 let mut cov = serde_json::from_str::<LlvmCovJsonExport>(&out)?;
                 cov.inject(cx.ws.current_manifest.clone());
@@ -873,7 +949,7 @@ impl ReportFormat {
         }
 
         if self == Self::Json {
-            let out = cmd.read()?;
+            let out = cmd.read_with_stderr()?;
             let mut cov = serde_json::from_str::<LlvmCovJsonExport>(&out)?;
             cov.inject(cx.ws.current_manifest.clone());
 
@@ -975,14 +1051,21 @@ fn ignore_filename_regex(cx: &Context, object_files: &[OsString]) -> Result<Opti
         if cx.args.dep_coverage.is_empty() {
             // TODO: Should we use the actual target path instead of using `tests|examples|benches`?
             //       We may have a directory like tests/support, so maybe we need both?
+            let dirs = if cx.args.report.include_examples {
+                "tests|benches"
+            } else {
+                "tests|examples|benches"
+            };
+            let rustc_version = r"([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+)";
+            let test_file = r"(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)";
             if cx.args.remap_path_prefix {
                 out.push(format!(
-                    r"(^|{SEPARATOR})(rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+)|tests|examples|benches){SEPARATOR}|{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$"
+                    r"(^|{SEPARATOR})(rustc{SEPARATOR}{rustc_version}{SEPARATOR}|({dirs}){SEPARATOR}|{test_file}$)"
                 ));
             } else {
+                let workspace_root = regex::escape(cx.ws.metadata.workspace_root.as_str());
                 out.push(format!(
-                    r"{SEPARATOR}rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+){SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(tests|examples|benches){SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$",
-                    workspace_root = regex::escape(cx.ws.metadata.workspace_root.as_str())
+                    r"{SEPARATOR}rustc{SEPARATOR}{rustc_version}{SEPARATOR}|^{workspace_root}({SEPARATOR}.*)?{SEPARATOR}(({dirs}){SEPARATOR}|{test_file}$)"
                 ));
             }
             out.push_abs_path(&cx.ws.target_dir);
@@ -1192,14 +1275,22 @@ mod tests {
     }
 
     #[test]
-    fn build_script_hash_v2_layout_matches_native_path_separators() {
-        let mut re = super::build_script_hash_v2_layout_re_builder();
-        re.or("starship");
-        let re = re.build().unwrap();
-
-        #[cfg(windows)]
-        assert!(re.is_match(r"target\debug\build\starship\abc123\out"));
-        assert!(re.is_match(r"target/debug/build/starship/abc123/out"));
-        assert!(!re.is_match("target/debug/build/other/abc123/out"));
+    fn build_script_layouts() {
+        let build = Path::new("target").join("debug").join("build");
+        let file = build.join("my-package-abc123").join("build-script-probe");
+        assert_eq!(super::build_script_package(&file, &build, None), Some("my-package"));
+        let out = build.join("my-package").join("abc123").join("out");
+        let script = out.join("build_script_probe");
+        assert_eq!(super::build_script_package(&script, &build, None), Some("my-package"));
+        let test = out.join("build_script_probe-abc123");
+        assert_eq!(super::build_script_package(&test, &build, None), None);
+        assert_eq!(
+            super::build_script_package(
+                &out.join("nested").join("build_script_probe"),
+                &build,
+                None
+            ),
+            None
+        );
     }
 }

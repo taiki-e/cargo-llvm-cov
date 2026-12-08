@@ -18,6 +18,7 @@ This is a wrapper around rustc [`-C instrument-coverage`][instrument-coverage] a
 
 - [Usage](#usage)
   - [Basic usage](#basic-usage)
+  - [Collect coverage from killed processes](#collect-coverage-from-killed-processes)
   - [Merge coverages generated under different test conditions](#merge-coverages-generated-under-different-test-conditions)
   - [Get coverage of C/C++ code linked to Rust library/binary](#get-coverage-of-cc-code-linked-to-rust-librarybinary)
   - [Get coverage of external tests](#get-coverage-of-external-tests)
@@ -141,6 +142,9 @@ OPTIONS:
 
         --show-instantiations
             Show instantiations in report
+
+        --include-examples
+            Remove `examples` directories from the default coverage exclusions
 
         --coverage-watermark <HIGH,LOW>
             Set the coverage watermarks (percentages) used for the colors of the html report
@@ -340,6 +344,9 @@ OPTIONS:
 
             Note that this does not fully compatible with doctest.
 
+        --continuous-mode
+            Write coverage counters continuously
+
         --include-ffi
             Include coverage of C/C++ code linked to Rust library/binary
 
@@ -456,6 +463,30 @@ cargo llvm-cov clean --workspace # remove artifacts that may affect the coverage
 cargo llvm-cov --no-clean
 ```
 
+### Collect coverage from killed processes
+
+By default, a process writes coverage counters when it exits normally. To collect coverage from processes that killed by a signal (or crashed), enable LLVM's [continuous mode](https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program) to write coverage counters continuously, and wait for the child to exit before generating the report.
+
+```sh
+cargo llvm-cov --continuous-mode --test server
+```
+
+For nextest archives, pass `--continuous-mode` both to `nextest-archive` and to `nextest --archive-file`.
+
+When reusing build artifacts with `--no-clean`, `--no-report`, or `show-env`, run `cargo llvm-cov clean --workspace` once when switching modes.
+
+On Apple targets, the counters section not page-aligned by default (you will get "LLVM Profile Error: Counters section not page-aligned"), so set rustflags (and rustdocflags for doctests) to make the counters section page-aligned.
+With the default Apple linker driver:
+
+```sh
+RUSTFLAGS="-C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_cnts,0x4000 \
+           -C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_bits,0x4000 \
+           -C link-arg=-Wl,-sectalign,__DATA,__llvm_prf_data,0x4000" \
+  cargo llvm-cov --continuous-mode --test server
+```
+
+(On Linux and Windows, this works without additional setup.)
+
 ### Merge coverages generated under different test conditions
 
 You can merge the coverages generated under different test conditions by using `--no-report` and `cargo llvm-cov report`.
@@ -484,7 +515,8 @@ LLVM_PROFDATA=<llvm-profdata-path> \
 
 Known compatible Rust (installed via rustup) and LLVM versions:
 
-|            | Rust 1.60-1.77 | Rust 1.78-1.81 | Rust 1.82-1.98 | Rust 1.99-1.100 |
+<!--　NB: Sync with llvm_versions_compatible in src/context.rs.　-->
+|            | Rust 1.60-1.77 | Rust 1.78-1.81 | Rust 1.82-1.98 | Rust 1.99-1.101 |
 | ---------- | -------------- | -------------- | -------------- | --------------- |
 | LLVM 14-17 | **✓**          |                |                |                 |
 | LLVM 18    |                | **✓**          |                |                 |
@@ -562,13 +594,14 @@ By default, [vendored sources](https://doc.rust-lang.org/cargo/commands/cargo-ve
 ```text
 {SEPARATOR}rustc{SEPARATOR}([0-9a-f]+|[0-9]+\.[0-9]+\.[0-9]+){SEPARATOR}
 ^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests|examples|benches){SEPARATOR}
-^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests.rs|[0-9a-zA-Z_-]+[_-]tests.rs)$
+^{WORKSPACE_ROOT}({SEPARATOR}.*)?{SEPARATOR}(tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$
 ^{TARGET_DIR}($|{SEPARATOR})
 ^{CARGO_HOME}{SEPARATOR}(registry|git){SEPARATOR}
 ^{RUSTUP_HOME}{SEPARATOR}toolchains($|{SEPARATOR})
 ```
 
-You can use `--no-default-ignore-filename-regex` to disable default exclude setting.
+Use `--include-examples` to remove `examples` from the directory pattern above.
+Use `--no-default-ignore-filename-regex` to disable the default filename exclusions.
 
 ### Exclude code from coverage
 
@@ -647,7 +680,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup update stable
       - name: Install cargo-llvm-cov
@@ -655,7 +688,7 @@ jobs:
       - name: Generate code coverage
         run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }} # required for private repos or protected branches
           files: lcov.info
@@ -670,7 +703,7 @@ By using `--codecov` flag instead of `--lcov` flag, you can use region coverage 
 - name: Generate code coverage
   run: cargo llvm-cov --all-features --workspace --codecov --output-path codecov.json
 - name: Upload coverage to Codecov
-  uses: codecov/codecov-action@v5
+  uses: codecov/codecov-action@v7
   with:
     token: ${{ secrets.CODECOV_TOKEN }} # required for private repos or protected branches
     files: codecov.json

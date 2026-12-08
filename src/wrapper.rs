@@ -16,6 +16,7 @@ const ENV_RUSTFLAGS: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS";
 const ENV_COVERAGE_TARGET: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_COVERAGE_TARGET";
 const ENV_HOST: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_HOST";
 const ENV_CRATE_NAMES: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES";
+const ENV_DEP_PACKAGES: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_DEP_PACKAGES";
 const ENV_PRE_EXISTING: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING";
 
 // -----------------------------------------------------------------------------
@@ -73,14 +74,13 @@ pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) 
             crates.push(',');
         }
     }
-    for dep in &cx.args.dep_coverage {
-        let name = &dep.replace('-', "_");
-        // TODO: should refer the lib name.
-        crates.push_str(name);
-        crates.push(',');
-    }
     crates.pop(); // drop trailing coma
     env.set(ENV_CRATE_NAMES, &crates)?;
+    if cx.args.dep_coverage.is_empty() {
+        env.unset(ENV_DEP_PACKAGES)?;
+    } else {
+        env.set(ENV_DEP_PACKAGES, &cx.args.dep_coverage.join(","))?;
+    }
     env.set_os("RUSTC_WRAPPER", cx.current_exe.as_os_str())?;
     if let Some(pre_existing_wrapper) = cx.ws.config.build.rustc_wrapper.as_deref() {
         env.set_os(ENV_PRE_EXISTING, pre_existing_wrapper.as_os_str())?;
@@ -152,7 +152,13 @@ pub(crate) fn try_main() -> Result<()> {
     let coverage_target = env::var_os(ENV_COVERAGE_TARGET);
     let host = if coverage_target.is_some() { Some(env::var_os_required(ENV_HOST)?) } else { None };
 
-    let apply_wrapper_rustflags = crate_names.any(|name| name == crate_name)
+    // Cargo supplies the package name even when lib.name differs. Match its crate
+    // name too, so nested rustc calls do not reuse a parent unit's package name.
+    let is_dependency = env::var(ENV_DEP_PACKAGES)?.is_some_and(|names| {
+        env::var_os("CARGO_CRATE_NAME").as_deref() == Some(&crate_name)
+            && env::var_os("CARGO_PKG_NAME").is_some_and(|pkg| names.split(',').any(|n| n == pkg))
+    });
+    let apply_wrapper_rustflags = (is_dependency || crate_names.any(|name| name == crate_name))
         && coverage_target
             .is_none_or(|coverage_target| coverage_target == target.unwrap_or(host.unwrap()));
 

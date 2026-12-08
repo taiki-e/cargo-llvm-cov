@@ -50,6 +50,11 @@ impl Workspace {
             );
         }
         let target_for_config = target_for_config.pop().unwrap();
+        // Cargo uses the file stem of a custom JSON target for its output directory.
+        let triple = target_for_config.triple();
+        if Utf8Path::new(triple).file_name() != Some(triple) {
+            bail!("invalid target directory name {triple:?}");
+        }
         let target_is_windows = config.cfg::<TargetOs, _>(&target_for_config)? == TargetOs::windows;
         let rustc = ProcessBuilder::from(config.rustc().clone());
         let mut rustc_version = config.rustc_version()?;

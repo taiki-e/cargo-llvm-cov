@@ -12,7 +12,7 @@ use std::{
 };
 
 use build_context::RUSTC_MINOR_VERSION;
-use cargo_config2::Flags;
+use cargo_config2::{Config, Flags, ResolveOptions, cfg::TargetVendor};
 use fs_err as fs;
 use test_helper::cli::CommandExt as _;
 
@@ -42,6 +42,15 @@ fn run(model: &str, name: &str, args: &[&str], envs: &[(&str, &str)]) {
     for (extension, args2) in test_set() {
         test_report(model, name, extension, None, &[args2, args].concat(), envs);
     }
+}
+
+fn cargo_llvm_cov_in(subcommand: &str, workspace_root: &Path) -> Command {
+    let mut cmd = cargo_llvm_cov(subcommand);
+    cmd.current_dir(workspace_root)
+        .env("CARGO_TARGET_DIR", workspace_root.join("target"))
+        .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR");
+    cmd
 }
 
 // TODO:
@@ -115,6 +124,163 @@ fn bin_crate() {
 }
 
 #[test]
+fn continuous_mode() {
+    if build_context::HOST == "aarch64-pc-windows-msvc" {
+        return; // hang
+    }
+    for (option, count) in [(None, 0), (Some("--continuous-mode"), 1)] {
+        let project = test_project("continuous_mode");
+        let mut cmd = cargo_llvm_cov_in("test", project.path());
+        if option.is_some() {
+            let env = std::env::vars_os()
+                .filter(|(k, _)| !cmd.get_envs().any(|(key, val)| key == k && val.is_none()));
+            let config =
+                Config::load_with_options(project.path(), ResolveOptions::default().env(env))
+                    .unwrap();
+            let targets = config.build_target_for_config(None::<&str>).unwrap();
+            let [target] = targets.as_slice() else { panic!("expected one target: {targets:?}") };
+            if config.cfg::<TargetVendor, _>(target).unwrap() == Some(TargetVendor::apple) {
+                let mut flags = config.rustflags(target).unwrap().unwrap_or_default();
+                let mut previous = "";
+                let custom_linker = flags.flags.iter().any(|arg| {
+                    let codegen = match previous {
+                        "-C" | "--codegen" => Some(arg.as_str()),
+                        _ => arg.strip_prefix("-C").or_else(|| arg.strip_prefix("--codegen=")),
+                    };
+                    previous = arg;
+                    matches!(
+                        codegen.and_then(|opt| opt.split_once('=')),
+                        Some(("linker" | "linker-flavor" | "linker_flavor", _))
+                    )
+                });
+                if config.linker(target).unwrap().is_some() || custom_linker {
+                    eprintln!(
+                        "skipping --continuous-mode because a custom Apple linker driver used"
+                    );
+                    continue;
+                }
+                for section in ["__llvm_prf_cnts", "__llvm_prf_bits", "__llvm_prf_data"] {
+                    flags.push(format!("-Clink-arg=-Wl,-sectalign,__DATA,{section},0x4000"));
+                }
+                cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.encode().unwrap());
+            }
+        }
+        let output = cmd
+            .args(option)
+            .args(["--test", "kill", "--text"])
+            .env_remove("LLVM_PROFILE_FILE_NAME")
+            .assert_success();
+        output.stdout_contains(format!(" {count}|    println!(\"ready\");"));
+        output.stdout_contains(" 0|        println!(\"received input\");");
+    }
+}
+
+fn skip_nextest() -> bool {
+    std::env::var_os("CI").is_none()
+        && Command::new("cargo-nextest")
+            .arg("--version")
+            .output()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+#[test]
+fn nextest_profiles() {
+    if skip_nextest() {
+        return;
+    }
+    for (model, threshold) in [("bin_crate", "50"), ("build_dir", "100")] {
+        let workspace_root = test_project(model);
+        for args in [
+            &[][..],
+            &["--profile", "default", "--cargo-profile", "dev"],
+            &["--profile", "ci"],
+            &["--profile", "ci", "--cargo-profile", "dev"],
+        ] {
+            let mut cmd = cargo_llvm_cov_in("nextest", workspace_root.path());
+            if model == "build_dir" {
+                // Keep the fixture's {cargo-cache-home}/build directory inside the tempdir.
+                cmd.env("CARGO_HOME", workspace_root.path().join("cargo-home"));
+            }
+            cmd.args(["--text", "--fail-under-lines", threshold]).args(args).assert_success();
+        }
+    }
+}
+
+fn test_nextest_archive(model: &str, args: &[&str], threshold: &str) {
+    let workspace_root = test_project(model);
+    cargo_llvm_cov_in("nextest-archive", workspace_root.path())
+        .args(["--archive-file", "a.tar.zst"])
+        .args(args)
+        .assert_success();
+    cargo_llvm_cov_in("nextest", workspace_root.path())
+        .args(["--archive-file", "a.tar.zst", "--text", "--fail-under-lines", threshold])
+        .assert_success();
+    cargo_llvm_cov_in("report", workspace_root.path())
+        .args(["--nextest-archive-file", "a.tar.zst", "--fail-under-lines", threshold])
+        .assert_success();
+}
+
+#[test]
+fn nextest_archive() {
+    if skip_nextest() {
+        return;
+    }
+    for args in [&[][..], &["--release"], &["--cargo-profile", "custom"], &[
+        "--target",
+        build_context::TARGET,
+    ]] {
+        test_nextest_archive("real1", args, "70");
+    }
+    test_nextest_archive(
+        "issue520",
+        &["--target", build_context::TARGET, "--coverage-target-only"],
+        "100",
+    );
+}
+
+#[test]
+fn nextest_archive_host_and_target() {
+    if RUSTC_MINOR_VERSION < 88 {
+        return; // trybuild requires Rust 1.88.
+    }
+    if skip_nextest() || build_context::TARGET != build_context::HOST {
+        return;
+    }
+    if build_context::HOST == "aarch64-pc-windows-msvc" {
+        // coverage is not supported yet on this host.
+        return;
+    }
+    // --target puts the proc macro and integration test in separate profile directories.
+    test_nextest_archive("trybuild", &["--target", build_context::HOST], "50");
+}
+
+#[test]
+fn dep_coverage() {
+    let workspace_root = test_project("dep_coverage");
+    let package_dir = regex::Regex::new(r"[/\\](regex(?:-syntax)?)-[0-9]").unwrap();
+    for (deps, min) in
+        [("regex", "2"), ("regex-syntax", "20"), ("regex", "2"), ("regex,regex-syntax", "20")]
+    {
+        let output = cargo_llvm_cov_in("", workspace_root.path())
+            .args(["--dep-coverage", deps, "--fail-under-lines", min])
+            .args(["--lcov", "--summary-only"])
+            .assert_success();
+        let reported: HashSet<_> = output
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("SF:"))
+            .map(|file| {
+                let captures = package_dir
+                    .captures(file)
+                    .unwrap_or_else(|| panic!("unexpected coverage for {file}"));
+                captures.get(1).unwrap().as_str()
+            })
+            .collect();
+        assert_eq!(reported, deps.split(',').collect(), "--dep-coverage {deps}");
+    }
+}
+
+#[test]
 fn instantiations() {
     if RUSTC_MINOR_VERSION < 88 {
         return; // 1.88 changed report generation
@@ -172,6 +338,33 @@ fn show_missing_lines() {
     }
 }
 
+#[test]
+fn report_forwards_llvm_warnings() {
+    let workspace = test_project("bin_crate");
+    let root = workspace.path();
+    cargo_llvm_cov_in("", root).assert_success();
+    cargo_llvm_cov_in("clean", root).arg("--profraw-only").assert_success();
+    let profile = root
+        .join("target/llvm-cov-target")
+        .join(format!("{}.profdata", root.file_name().unwrap().to_str().unwrap()));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(profile)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+
+    let path = root.join("coverage.info");
+    cargo_llvm_cov_in("report", root)
+        .args(["--lcov", "--output-path"])
+        .arg(&path)
+        .assert_success()
+        .stderr_contains("profile data may be out of date");
+    let lcov = fs::read_to_string(path).unwrap();
+    assert!(lcov.contains("SF:"));
+    assert!(!lcov.contains("warning:"));
+}
+
 // `--coverage-watermark` only changes the colors in the html report, so there is nothing stable
 // to snapshot. Just check that the html report is still generated when the flag is passed.
 #[test]
@@ -210,6 +403,39 @@ fn cargo_config() {
     }
     run("cargo_config", "cargo_config", &[], &[]);
     run("cargo_config_toml", "cargo_config_toml", &[], &[]);
+}
+
+#[test]
+fn branch() {
+    if !build_context::RUSTC_NIGHTLY {
+        return;
+    }
+    let project = test_project("cargo_config");
+    cargo_llvm_cov_in("test", project.path())
+        .args(["--branch", "--text", "--fail-under-lines", "80"])
+        .assert_success()
+        .stdout_contains("Branch (");
+}
+
+#[test]
+fn doctests() {
+    if !build_context::RUSTC_NIGHTLY {
+        return;
+    }
+    let project = test_project("doctests");
+    for branch in [None, Some("--branch")] {
+        let output = cargo_llvm_cov_in("test", project.path())
+            .args(["--doctests", "--text", "--fail-under-lines", "30"])
+            .args(branch)
+            .assert_success();
+        output.stderr_contains(" - clamp_to_zero (line ");
+        // TODO: On Windows, the persisted rust_out.exe is currently missing from the report.
+        #[cfg(not(windows))]
+        output.stdout_contains("1|        return 0;");
+        if branch.is_some() {
+            output.stdout_contains("Branch (");
+        }
+    }
 }
 
 #[test]
@@ -314,24 +540,67 @@ fn issue520() {
         .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
         .assert_success();
 
-    // Simulate a nextest archive extraction by dropping the layout marker dirs.
-    let build_dir = workspace_root.path().join("target/llvm-cov-target/debug/build");
-    for unit in fs::read_dir(&build_dir).unwrap().filter_map(Result::ok) {
-        for hash_dir in fs::read_dir(unit.path()).unwrap().filter_map(Result::ok) {
-            let _ = fs::remove_dir_all(hash_dir.path().join("fingerprint"));
-            let _ = fs::remove_dir(hash_dir.path().join("run"));
-        }
+    if build_context::TARGET != build_context::HOST {
+        return;
     }
+    let target_dir = workspace_root.path().join("target/llvm-cov-target");
+    let mut build_script_out = None;
+    let mut extra_binary = None;
+    for entry in fs::read_dir(target_dir.join("debug/build/out")).unwrap() {
+        let unit = entry.unwrap().path();
+        let out = unit.join("out");
+        if unit.join("run").is_dir() {
+            build_script_out = Some(out);
+            fs::remove_dir_all(unit.join("run")).unwrap();
+        } else {
+            let hash = unit.file_name().unwrap().to_str().unwrap();
+            let suffix = std::env::consts::EXE_SUFFIX;
+            let test = out.join(format!("issue520-{hash}{suffix}"));
+            if test.is_file() {
+                let extra = out.join(format!("issue520{suffix}"));
+                fs::rename(test, &extra).unwrap();
+                extra_binary = Some(extra);
+            }
+        }
+        fs::remove_dir_all(unit.join("fingerprint")).unwrap();
+    }
+    let build_script_out = build_script_out.unwrap();
+    let extra_binary = extra_binary.unwrap();
+    fs::copy(
+        build_script_out.join("issue520-deadbeef.exe"),
+        extra_binary.with_file_name("out-aabb.exe"),
+    )
+    .unwrap();
+    fs::copy(extra_binary, build_script_out.join("out-ccdd.exe")).unwrap();
+    fs::create_dir_all(target_dir.join("nextest")).unwrap();
+    fs::write(
+        target_dir.join("nextest/binaries-metadata.json"),
+        serde_json::json!({
+            "rust-build-meta": {
+                "base-output-directories": ["debug"],
+                "build-script-out-dirs": {"out": build_script_out.strip_prefix(&target_dir).unwrap()},
+            },
+            "rust-binaries": {},
+        })
+        .to_string(),
+    )
+    .unwrap();
 
-    cargo_llvm_cov("report")
-        .args(["--color", "never", "--output-path"])
-        .arg(&output_path)
-        .arg("--remap-path-prefix")
-        .current_dir(workspace_root.path())
-        .assert_success();
-
-    normalize_output(&output_path, &[]);
-    assert_output(&output_path, expected);
+    for (subcommand, args) in [("report", &[][..]), ("test", &["--no-clean"][..])] {
+        cargo_llvm_cov(subcommand)
+            .args(args)
+            .args(["--verbose", "--color", "never", "--output-path"])
+            .arg(&output_path)
+            .arg("--remap-path-prefix")
+            .env("RUSTFLAGS", "--cfg second_build")
+            .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
+            .current_dir(workspace_root.path())
+            .assert_success()
+            .stderr_not_contains("out-aabb.exe")
+            .stderr_not_contains("out-ccdd.exe");
+        normalize_output(&output_path, &[]);
+        assert_output(&output_path, expected);
+    }
 }
 
 #[test]
@@ -465,6 +734,61 @@ fn clean_ws() {
     }
 }
 
+// https://github.com/taiki-e/cargo-llvm-cov/issues/536
+#[test]
+fn clean_other_layout() {
+    if RUSTC_MINOR_VERSION < 88 {
+        return; // 1.88 changed report generation
+    }
+    let model = "real1";
+    let name = "clean_other_layout";
+    let output_dir = fixtures_dir().join("coverage-reports").join(model);
+    fs::create_dir_all(&output_dir).unwrap();
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    for (extension, args) in test_set() {
+        let workspace_root = test_project(model);
+        let output_path = &output_dir.join(name).with_extension(extension);
+        let expected = &fs::read_to_string(output_path).unwrap_or_default();
+
+        // What a Cargo with the other build-dir layout leaves behind. These are not object files,
+        // so llvm-cov fails if they are reported.
+        let target_dir = workspace_root.path().join("target/llvm-cov-target");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n")
+            .unwrap();
+        let profile_dir = target_dir.join("debug");
+        let unit_dir = profile_dir.join("build/crate1/0123456789012345");
+        fs::create_dir_all(unit_dir.join("fingerprint")).unwrap();
+        let stale = [
+            profile_dir.join(format!("deps/crate1-0123456789012345{exe}")),
+            unit_dir.join(format!("out/crate1-0123456789012345{exe}")),
+        ];
+        for path in &stale {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        cargo_llvm_cov("")
+            .args(["--color", "never", "--output-path"])
+            .arg(output_path)
+            .arg("--remap-path-prefix")
+            .args(args)
+            .current_dir(workspace_root.path())
+            .assert_success();
+
+        normalize_output(output_path, args);
+        assert_output(output_path, expected);
+        for path in &stale {
+            assert!(!path.exists(), "{}", path.display());
+        }
+    }
+}
+
 #[test]
 fn clean_profraw_only() {
     let model = "real1";
@@ -573,7 +897,54 @@ fn show_env() {
 }
 
 #[test]
+fn show_env_continuous_mode() {
+    let project = test_project("continuous_mode");
+    let mut cmd = cargo_llvm_cov_in("show-env", project.path());
+    cmd.args(["--target", "x86_64-unknown-linux-gnu", "--no-rustc-wrapper", "--include-ffi"])
+        .env_remove("LLVM_PROFILE_FILE_NAME")
+        .env("CFLAGS_x86_64_unknown_linux_gnu", "")
+        .env("CXXFLAGS_x86_64_unknown_linux_gnu", "");
+    cmd.assert_success()
+        .stdout_not_contains("%c")
+        .stdout_not_contains("runtime-counter-relocation");
+    let output = cmd.arg("--continuous-mode").assert_success();
+    output.stdout_contains("%c").stdout_contains("llvm-args=--runtime-counter-relocation");
+    for key in ["CFLAGS_", "CXXFLAGS_"] {
+        let flags = output.stdout.lines().find(|line| line.starts_with(key)).unwrap();
+        assert!(flags.contains("-mllvm --runtime-counter-relocation"), "{flags}");
+    }
+    for (pattern, expected) in [
+        ("run-%p.profraw", "%crun-%p.profraw"),
+        ("run-%c-%p.profraw", "run-%c-%p.profraw"),
+        ("run-%%c-%p.profraw", "%crun-%%c-%p.profraw"),
+    ] {
+        cmd.env("LLVM_PROFILE_FILE_NAME", pattern)
+            .assert_success()
+            .stdout_contains(Path::new("target").join(expected).to_string_lossy());
+    }
+}
+
+#[test]
 fn invalid_arg() {
+    for value in [
+        "",
+        "70",
+        "70,",
+        ",0",
+        "70,40,0",
+        "nan,nan",
+        "100,inf",
+        "101,40",
+        "70,-1",
+        "40,70",
+        "70,70",
+        "70.00000001,70",
+    ] {
+        cargo_llvm_cov("test")
+            .args(["--html", "--coverage-watermark", value])
+            .assert_failure()
+            .stderr_contains("invalid --coverage-watermark value");
+    }
     for subcommand in
         ["", "test", "run", "report", "clean", "show-env", "nextest", "nextest-archive"]
     {
@@ -651,7 +1022,7 @@ fn invalid_arg() {
             }
         }
         if !matches!(subcommand, "" | "test" | "run" | "nextest" | "nextest-archive" | "show-env") {
-            for arg in ["--no-cfg-coverage", "--no-cfg-coverage-nightly"] {
+            for arg in ["--continuous-mode", "--no-cfg-coverage", "--no-cfg-coverage-nightly"] {
                 cargo_llvm_cov(subcommand).arg(arg).assert_failure().stderr_contains(format!(
                     "{} is specific to",
                     arg.strip_suffix("=v").unwrap_or(arg)
@@ -713,6 +1084,21 @@ fn invalid_arg_no_passthrough() {
             .assert_failure()
             .stderr_contains("unexpected argument \"c\"");
     }
+}
+
+#[test]
+fn invalid_cargo_profile() {
+    let project = test_project("real1");
+    for (subcommand, option) in [("test", "--profile"), ("nextest", "--cargo-profile")] {
+        for name in ["", ".", "dir/profile"] {
+            cargo_llvm_cov(subcommand)
+                .args([option, name])
+                .current_dir(&project)
+                .assert_failure()
+                .stderr_contains("invalid Cargo profile name");
+        }
+    }
+    assert!(!project.path().join("target").exists());
 }
 
 #[test]

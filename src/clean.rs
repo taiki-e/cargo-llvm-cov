@@ -4,7 +4,10 @@
 // - https://doc.rust-lang.org/nightly/cargo/commands/cargo-clean.html
 // - https://github.com/rust-lang/cargo/blob/0.62.0/src/cargo/ops/cargo_clean.rs
 
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use anyhow::Result;
 use camino::Utf8Path;
@@ -15,7 +18,7 @@ use crate::{
     cli::{self, Args, CleanOptions, UnresolvedArgs},
     context::Context,
     fs,
-    metadata::PackageId,
+    metadata::{PackageId, TargetKind},
     regex_vec::{RegexVec, RegexVecBuilder},
     term,
 };
@@ -73,6 +76,22 @@ pub(crate) fn clean_partial(cx: &Context) -> Result<()> {
         warn!("{e:#}");
     }
 
+    let profile = cx.profile_dir_name();
+    for dir in [Some(&cx.ws.target_dir), cx.ws.build_dir.as_ref()].into_iter().flatten() {
+        let mut profile_dirs = vec![dir.join(profile)];
+        if let Some(target) = cx.target_dir_name() {
+            profile_dirs.push(dir.join(target).join(profile));
+        }
+        for profile_dir in profile_dirs {
+            clean_other_layout(
+                &cx.ws,
+                &cx.workspace_members.included,
+                &profile_dir,
+                cx.args.verbose > 1,
+            )?;
+        }
+    }
+
     Ok(())
 }
 
@@ -117,6 +136,96 @@ fn clean_ws(
         cmd.dir(&ws.metadata.workspace_root);
         if let Err(e) = if verbose > 0 { cmd.run() } else { cmd.run_with_output() } {
             warn!("{e:#}");
+        }
+    }
+    for dir in [Some(&ws.target_dir), ws.build_dir.as_ref()].into_iter().flatten() {
+        let mut profile_dirs = vec![dir.clone()];
+        for target in target_list.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if dir.join(target).exists() {
+                profile_dirs.push(dir.join(target));
+            }
+        }
+        for profile_dir in profile_dirs {
+            for profile in ["debug", "release"] {
+                clean_other_layout(ws, pkg_ids, &profile_dir.join(profile), verbose != 0)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// `cargo clean` only removes artifacts in the build-dir layout of the Cargo that runs it, and the
+// v2 layout is the default since Cargo 1.100. Remove the artifacts of the given packages that a
+// Cargo with the other layout left in `profile_dir`, otherwise they are reported as object files:
+// - v1 layout: `deps/`, `examples/`, and build scripts in `build/<package>-<hash>/`
+// - v2 layout: `build/<package>/<hash>/`
+// https://github.com/taiki-e/cargo-llvm-cov/issues/536
+fn clean_other_layout(
+    ws: &Workspace,
+    pkg_ids: &[PackageId],
+    profile_dir: &Utf8Path,
+    verbose: bool,
+) -> Result<()> {
+    let build_dir = profile_dir.join("build");
+    let mut deps = HashSet::new();
+    let mut examples = HashSet::new();
+    let mut build_scripts = HashMap::new();
+    for &id in pkg_ids {
+        let pkg = &ws.metadata[id];
+        rm_rf(build_dir.join(&*pkg.name), verbose)?;
+        for t in &pkg.targets {
+            let names = match t.kind {
+                TargetKind::Example => &mut examples,
+                TargetKind::CustomBuild => build_scripts.entry(&*pkg.name).or_default(),
+                TargetKind::Other => &mut deps,
+            };
+            let crate_name = t.name.replace('-', "_");
+            if t.is_library {
+                names.insert(format!("lib{crate_name}"));
+            }
+            names.insert(crate_name);
+            names.insert(t.name.to_string());
+        }
+    }
+    clean_v1_artifacts(profile_dir.join("deps"), &deps, verbose)?;
+    clean_v1_artifacts(profile_dir.join("examples"), &examples, verbose)?;
+    if build_scripts.is_empty() {
+        return Ok(());
+    }
+    let Ok(entries) = fs::read_dir(build_dir) else { return Ok(()) };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(names) =
+            name.to_str().and_then(strip_cargo_hash).and_then(|pkg| build_scripts.get(pkg))
+        else {
+            continue;
+        };
+        // This directory can also contain v2 units for a package named <package>-<hash>.
+        // Only remove the build script artifacts directly inside it.
+        if entry.file_type()?.is_dir() {
+            clean_v1_artifacts(entry.path(), names, verbose)?;
+        }
+    }
+    Ok(())
+}
+
+fn strip_cargo_hash(name: &str) -> Option<&str> {
+    let (name, hash) = name.rsplit_once('-')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
+}
+
+fn clean_v1_artifacts(dir: impl AsRef<Path>, names: &HashSet<String>, verbose: bool) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(stem) = fs::file_stem_recursive(&path).and_then(|s| s.to_str()) else { continue };
+        if (names.contains(stem) || strip_cargo_hash(stem).is_some_and(|s| names.contains(s)))
+            && (!entry.file_type()?.is_dir() || path.extension().is_some_and(|ext| ext == "dSYM"))
+        {
+            rm_rf(path, verbose)?;
         }
     }
     Ok(())

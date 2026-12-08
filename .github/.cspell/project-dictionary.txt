@@ -1,8 +1,12 @@
+aabb
 argfile
 argfiles
 bindeps
 binstall
 CACHEDIR
+ccdd
+cnts
+crun
 demangler
 doctestbins
 easytime
@@ -16,6 +20,7 @@ libhello
 LOOPCOUNT
 mcdc
 microkernel
+mllvm
 MSYSTEM
 nextest
 notcovered
@@ -26,9 +31,11 @@ profraw
 rmeta
 rustfilt
 rustix
+sectalign
 tcsh
 TESTNAME
 winapi
+WSLENV
 xargo
 Xdemangler
 xonsh

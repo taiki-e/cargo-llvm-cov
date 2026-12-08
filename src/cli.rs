@@ -210,6 +210,8 @@ pub(crate) struct BuildOptions {
     /// (--exclude is already contained in `cargo_args` field.)
     pub(crate) exclude_from_test: Vec<String>,
 
+    /// Write coverage counters continuously.
+    pub(crate) continuous_mode: bool,
     /// Enable branch coverage. (unstable)
     pub(crate) branch: bool,
     /// Enable mcdc coverage. (unstable)
@@ -326,6 +328,8 @@ pub(crate) struct ReportOptions {
     pub(crate) no_default_ignore_filename_regex: bool,
     /// Show instantiations in report
     pub(crate) show_instantiations: bool,
+    /// Remove `examples` directories from the default coverage exclusions.
+    pub(crate) include_examples: bool,
     /// Set the coverage watermarks (percentages, formatted as `HIGH,LOW`) for the html report.
     pub(crate) coverage_watermark: Option<String>,
     /// Exit with a status of 1 if the total function coverage is less than MIN percent.
@@ -375,7 +379,7 @@ impl ReportOptions {
                 specific_flag("--no-report", subcommand, &["test", "run", "nextest", ""])?;
             }
         }
-        if self.coverage_watermark.is_some() {
+        if let Some(watermark) = &self.coverage_watermark {
             let flag = "--coverage-watermark";
             if subcommands_without_report {
                 specific_flag(flag, subcommand, &["report", "test", "run", "nextest", ""])?;
@@ -385,6 +389,17 @@ impl ReportOptions {
             }
             if !self.html && !self.open {
                 requires(flag, &["--html", "--open"])?;
+            }
+            // llvm-cov stores both percentages as floats before comparing them.
+            let bounds = watermark.split_once(',').and_then(|(high, low)| {
+                let high = high.trim_ascii_start().parse::<f32>().ok()?;
+                let low = low.trim_ascii_start().parse::<f32>().ok()?;
+                Some((high, low))
+            });
+            if !bounds.is_some_and(|(high, low)| 0.0 <= low && low < high && high <= 100.0) {
+                bail!(
+                    "invalid {flag} value {watermark:?}, expected HIGH,LOW with 0 <= LOW < HIGH <= 100"
+                );
             }
         }
         if subcommands_without_report || self.no_report {
@@ -405,6 +420,7 @@ impl ReportOptions {
                 object: _,
                 no_default_ignore_filename_regex,
                 show_instantiations,
+                include_examples,
                 coverage_watermark: _,
                 fail_under_functions,
                 fail_under_lines,
@@ -432,6 +448,7 @@ impl ReportOptions {
                 ("--ignore-filename-regex", ignore_filename_regex.is_some()),
                 ("--no-default-ignore-filename-regex", *no_default_ignore_filename_regex),
                 ("--show-instantiations", *show_instantiations),
+                ("--include-examples", *include_examples),
                 ("--fail-under-functions", fail_under_functions.is_some()),
                 ("--fail-under-lines", fail_under_lines.is_some()),
                 ("--fail-under-file-lines", fail_under_file_lines.is_some()),
@@ -951,6 +968,7 @@ impl Args {
         let mut no_cfg_coverage = false;
         let mut no_cfg_coverage_nightly = false;
         let mut dep_coverage = vec![];
+        let mut continuous_mode = false;
         let mut branch = false;
         let mut mcdc = false;
 
@@ -1144,6 +1162,7 @@ impl Args {
                 Long("open") => parse_flag!(report.open),
                 Long("summary-only") => parse_flag!(report.summary_only),
                 Long("skip-functions") => parse_flag!(report.skip_functions),
+                Long("continuous-mode") => parse_flag!(continuous_mode),
                 Long("branch") => parse_flag!(branch),
                 Long("mcdc") => parse_flag!(mcdc),
                 Long("output-path") => parse_opt!(report.output_path),
@@ -1161,6 +1180,7 @@ impl Args {
                     parse_flag!(report.no_default_ignore_filename_regex);
                 }
                 Long("show-instantiations") => parse_flag!(report.show_instantiations),
+                Long("include-examples") => parse_flag!(report.include_examples),
                 Long("coverage-watermark") => parse_opt!(report.coverage_watermark),
                 Long("hide-instantiations") => {
                     // The following warning is a hint, so it should not be promoted to an error.
@@ -1410,6 +1430,7 @@ impl Args {
             | Subcommand::ShowEnv => {}
             Subcommand::Report { .. } | Subcommand::Clean => {
                 for (flag, passed) in [
+                    ("--continuous-mode", continuous_mode),
                     ("--no-cfg-coverage", no_cfg_coverage),
                     ("--no-cfg-coverage-nightly", no_cfg_coverage_nightly),
                     ("--no-rustc-wrapper", no_rustc_wrapper),
@@ -1489,6 +1510,13 @@ impl Args {
                 if nextest_archive_file.is_some() {
                     specific_flag("--nextest-archive-file", subcommand, &["report"])?;
                 }
+            }
+        }
+        if let Some(name) = &cargo_profile {
+            // Custom profile names also become directory names during cleanup.
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            {
+                bail!("invalid Cargo profile name {name:?}");
             }
         }
         // TODO: check more
@@ -1672,6 +1700,7 @@ impl Args {
                         | !test.is_empty()
                         | !bench.is_empty(),
                     exclude_from_test,
+                    continuous_mode,
                     branch,
                     mcdc,
                     include_ffi,

@@ -12,11 +12,33 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
-- Add `--coverage-watermark` option to set the coverage color thresholds of the html report.
-
 - Fix `--show-missing-lines` and `--fail-uncovered-lines` under-reporting lines that are missed by one function but covered by a function defined at a different source location, such as another function on the same line. Adds an `Uncovered Lines (per function):` section to the output. ([#404](https://github.com/taiki-e/cargo-llvm-cov/issues/404))
 
   Compatibility Note: `--fail-uncovered-lines <N>` may now fail in cases that previously passed, since, like `llvm-cov report`'s file-summary Missed Lines, it now counts a line missed by a function even when a function at a different source location covers it.
+
+## [0.9.4] - 2026-12-06
+
+- Add `--continuous-mode` flag to collect coverage from killed or crashed processes. ([#549](https://github.com/taiki-e/cargo-llvm-cov/pull/549))
+
+- Fix an issue where warnings from `llvm-cov` were not displayed in some report-related options.
+
+## [0.9.3] - 2026-12-03
+
+- Fix an issue with nextest archive and Cargo 1.100's v2 `build-dir` layout. ([#538](https://github.com/taiki-e/cargo-llvm-cov/pull/538), thanks @LucaCappelletti94)
+
+- Fix an issue with `clean --workspace` and Cargo 1.100's v2 `build-dir` layout. ([#537](https://github.com/taiki-e/cargo-llvm-cov/pull/537), thanks @ilgrad)
+
+- Add `--coverage-watermark` option to set the coverage color thresholds of the html report. ([#514](https://github.com/taiki-e/cargo-llvm-cov/pull/514), thanks @ChrisJr404)
+
+- Add `--include-examples` flag. ([#509](https://github.com/taiki-e/cargo-llvm-cov/pull/509), thanks @Weicao-CatilGrass)
+
+- Add `--object` flag. ([#508](https://github.com/taiki-e/cargo-llvm-cov/pull/508), thanks @Weicao-CatilGrass)
+
+- Use llvm-cov/llvm-profdata from PATH when llvm-tools from rustup is unavailable and they have the same version. ([#522](https://github.com/taiki-e/cargo-llvm-cov/pull/522), thanks @nathawatc)
+
+- Emit warning when incompatible LLVM tools versions set by `LLVM_COV`/`LLVM_PROFDATA` environment variables.
+
+- Commit `Cargo.lock` to the repository. ([#540](https://github.com/taiki-e/cargo-llvm-cov/pull/540))
 
 ## [0.9.2] - 2026-11-20
 
@@ -851,7 +873,9 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 Initial release
 
-[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.3...v0.9.4
+[0.9.3]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/taiki-e/cargo-llvm-cov/compare/v0.8.7...v0.9.0
