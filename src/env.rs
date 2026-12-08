@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-pub(crate) use std::env::{VarError, args_os, consts, current_dir, current_exe};
+pub(crate) use std::env::{VarError, args_os, consts, current_dir, current_exe, home_dir};
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-pub(crate) use cargo_config2::{cargo_home_with_cwd, home_dir, rustup_home_with_cwd};
+pub(crate) use cargo_config2::{cargo_home_with_cwd, rustup_home_with_cwd};
 
 pub(crate) struct Snapshot(pub(crate) HashMap<String, OsString>);
 
