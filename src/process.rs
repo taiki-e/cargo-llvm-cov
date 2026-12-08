@@ -14,6 +14,8 @@ use std::{
 use anyhow::{Context as _, Error, Result};
 use shell_escape::escape;
 
+use crate::env::is_unix_terminal;
+
 macro_rules! cmd {
     ($program:expr $(, $arg:expr)* $(,)?) => {{
         let mut _cmd = $crate::process::ProcessBuilder::new($program);
@@ -270,9 +272,4 @@ fn process_error(mut msg: String, status: Option<ExitStatus>, output: Option<&Ou
     }
 
     Error::msg(msg)
-}
-
-fn is_unix_terminal() -> bool {
-    // https://github.com/sfackler/shell-escape/blob/9bfec037f6fde99a7e4caf029919b0bb4b808c85/src/lib.rs#L18
-    cfg!(unix) || std::env::var_os("MSYSTEM").is_some()
 }

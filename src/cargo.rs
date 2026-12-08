@@ -38,9 +38,14 @@ impl Workspace {
         manifest_path: Option<&Utf8Path>,
         target: Option<&str>,
         show_env: bool,
+        env: &env::Snapshot,
     ) -> Result<Self> {
+        let current_dir = env::current_dir().context("failed to get current directory")?;
         // Metadata and config
-        let config = Config::load()?;
+        let config = Config::load_with_options(
+            &current_dir,
+            cargo_config2::ResolveOptions::default().env(&env.0),
+        )?;
         let current_manifest = locate_project(config.cargo(), manifest_path)?;
         let metadata = Metadata::new(current_manifest.as_std_path(), config.cargo())?;
         let mut target_for_config = config.build_target_for_config(target)?;
@@ -59,7 +64,7 @@ impl Workspace {
         let rustc = ProcessBuilder::from(config.rustc().clone());
         let mut rustc_version = config.rustc_version()?;
         rustc_version.nightly =
-            rustc_version.nightly || env::var_os("RUSTC_BOOTSTRAP").unwrap_or_default() == "1";
+            rustc_version.nightly || env.var_os("RUSTC_BOOTSTRAP").unwrap_or_default() == "1";
 
         let mut current_package = None;
         for &id in &metadata.workspace_members {
@@ -73,14 +78,10 @@ impl Workspace {
 
         let (target_dir, build_dir) = if show_env {
             (metadata.target_directory.clone(), metadata.build_directory().to_owned())
-        } else if let Some(mut target_dir) =
-            env::var("CARGO_LLVM_COV_TARGET_DIR")?.map(Utf8PathBuf::from)
-        {
-            let mut base: Utf8PathBuf = env::current_dir()?.try_into()?;
-            target_dir = base.join(target_dir);
-            let build_dir = if let Some(build_dir) =
-                env::var("CARGO_LLVM_COV_BUILD_DIR")?.map(Utf8PathBuf::from)
-            {
+        } else if let Some(target_dir) = env.var("CARGO_LLVM_COV_TARGET_DIR")? {
+            let mut base: Utf8PathBuf = current_dir.clone().try_into()?;
+            let target_dir = base.join(target_dir);
+            let build_dir = if let Some(build_dir) = env.var("CARGO_LLVM_COV_BUILD_DIR")? {
                 base.push(build_dir);
                 base
             } else {
@@ -173,7 +174,7 @@ fn locate_project(cargo: &OsStr, manifest_path: Option<&Utf8Path>) -> Result<Utf
 
 // https://doc.rust-lang.org/nightly/cargo/commands/cargo-test.html
 // https://doc.rust-lang.org/nightly/cargo/commands/cargo-run.html
-pub(crate) fn test_or_run_args(cx: &Context, cmd: &mut ProcessBuilder) {
+pub(crate) fn test_or_run_args(cx: &Context<'_>, cmd: &mut ProcessBuilder) {
     if matches!(cx.args.subcommand, Subcommand::None | Subcommand::Test)
         && !cx.args.doctests
         && !cx.args.build.has_target_selection_options
@@ -228,7 +229,7 @@ pub(crate) fn test_or_run_args(cx: &Context, cmd: &mut ProcessBuilder) {
 }
 
 // https://doc.rust-lang.org/nightly/cargo/commands/cargo-clean.html
-pub(crate) fn clean_args(cx: &Context, cmd: &mut ProcessBuilder) {
+pub(crate) fn clean_args(cx: &Context<'_>, cmd: &mut ProcessBuilder) {
     if cx.args.release {
         cmd.arg("--release");
     }

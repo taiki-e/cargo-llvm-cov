@@ -41,31 +41,32 @@ mod wrapper;
 
 fn main() -> ExitCode {
     term::init_coloring();
-    let res = if demangler::is_enabled() {
-        demangler::try_main()
-    } else if wrapper::is_enabled() {
-        wrapper::try_main()
+    let env = env::Snapshot::new();
+    let res = if demangler::is_enabled(&env) {
+        demangler::try_main(&env)
+    } else if wrapper::is_enabled(&env) {
+        wrapper::try_main(&env)
     } else {
-        try_main()
+        try_main(&env)
     };
     if let Err(e) = res {
         error!("{e:#}");
     }
-    if term::error() || term::warn() && env::var_os("CARGO_LLVM_COV_DENY_WARNINGS").is_some() {
+    if term::error() || term::warn() && env.var_os("CARGO_LLVM_COV_DENY_WARNINGS").is_some() {
         process::last_failure_exit_code().unwrap_or(ExitCode::FAILURE)
     } else {
         ExitCode::SUCCESS
     }
 }
 
-fn try_main() -> Result<()> {
+fn try_main(env: &env::Snapshot) -> Result<()> {
     let Some(args) = Args::parse()? else { return Ok(()) };
     term::verbose::set(args.0.verbose != 0);
 
     match args.0.subcommand {
-        Subcommand::Clean => clean::run(args)?,
+        Subcommand::Clean => clean::run(args, env)?,
         Subcommand::ShowEnv => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             let writer = &mut ShowEnvWriter {
                 writer: BufWriter::new(io::stdout().lock()), // Buffered because it is written with newline many times.
                 options: cx.args.show_env.clone(),
@@ -76,28 +77,28 @@ fn try_main() -> Result<()> {
             writer.writer.flush()?;
         }
         Subcommand::Report { .. } => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             report::generate(cx)?;
         }
         Subcommand::Run => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             clean::clean_partial(cx)?;
             run_run(cx)?;
             report::generate(cx)?;
         }
         Subcommand::Nextest { .. } => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             clean::clean_partial(cx)?;
             run_nextest(cx)?;
             report::generate(cx)?;
         }
         Subcommand::NextestArchive => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             clean::clean_partial(cx)?;
             archive_nextest(cx)?;
         }
         Subcommand::None | Subcommand::Test => {
-            let cx = &Context::new(args)?;
+            let cx = &Context::new(args, env)?;
             clean::clean_partial(cx)?;
             run_test(cx)?;
             report::generate(cx)?;
@@ -111,7 +112,7 @@ trait EnvTarget {
         self.set_os(key, OsStr::new(value))
     }
     fn set_os(&mut self, key: &str, value: &OsStr) -> Result<()>;
-    fn unset(&mut self, key: &str) -> Result<()>;
+    fn unset(&mut self, cx: &Context<'_>, key: &str) -> Result<()>;
 }
 
 impl EnvTarget for ProcessBuilder {
@@ -119,7 +120,7 @@ impl EnvTarget for ProcessBuilder {
         self.env(key, value);
         Ok(())
     }
-    fn unset(&mut self, key: &str) -> Result<()> {
+    fn unset(&mut self, _cx: &Context<'_>, key: &str) -> Result<()> {
         self.env_remove(key);
         Ok(())
     }
@@ -140,8 +141,8 @@ impl<W: io::Write> EnvTarget for ShowEnvWriter<W> {
     fn set_os(&mut self, key: &str, value: &OsStr) -> Result<()> {
         self.set(key, os_str_to_str(value)?)
     }
-    fn unset(&mut self, key: &str) -> Result<()> {
-        if env::var_os(key).is_some() {
+    fn unset(&mut self, cx: &Context<'_>, key: &str) -> Result<()> {
+        if cx.env.var_os(key).is_some() {
             warn!("cannot unset environment variable `{key}`");
         }
         Ok(())
@@ -150,8 +151,12 @@ impl<W: io::Write> EnvTarget for ShowEnvWriter<W> {
 
 struct IsNextest(bool);
 
-fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNextest) -> Result<()> {
-    fn push_common_flags(cx: &Context, flags: &mut Flags) {
+fn set_env(
+    cx: &Context<'_>,
+    env: &mut dyn EnvTarget,
+    IsNextest(is_nextest): IsNextest,
+) -> Result<()> {
+    fn push_common_flags(cx: &Context<'_>, flags: &mut Flags) {
         if cx.stable_coverage {
             flags.push("-C");
             // TODO: if user already set -C instrument-coverage=..., respect it
@@ -212,14 +217,14 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
     {
         let mut enable_continuous_mode = cx.args.build.continuous_mode;
         let mut llvm_profile_file_name =
-            if let Some(llvm_profile_file_name) = env::var("LLVM_PROFILE_FILE_NAME")? {
+            if let Some(llvm_profile_file_name) = cx.env.var("LLVM_PROFILE_FILE_NAME")? {
                 if !llvm_profile_file_name.ends_with(".profraw") {
                     bail!("extension of LLVM_PROFILE_FILE_NAME must be 'profraw'");
                 }
-                if llvm_profile_file_name.as_str().split("%%").any(|s| s.contains("%c")) {
+                if llvm_profile_file_name.split("%%").any(|s| s.contains("%c")) {
                     enable_continuous_mode = false; // already enabled
                 }
-                llvm_profile_file_name
+                llvm_profile_file_name.to_owned()
             } else {
                 // TODO: remove %p (for nextest?) by default? https://github.com/taiki-e/cargo-llvm-cov/issues/335#issuecomment-1890349373
                 let mut llvm_profile_file_name = format!("{}-%p", cx.ws.name);
@@ -290,13 +295,13 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
                     &format!("CARGO_TARGET_{}_RUSTFLAGS", target_u_upper(coverage_triple)),
                     &rustflags.encode_space_separated()?,
                 )?;
-                env.unset("RUSTFLAGS")?;
-                env.unset("CARGO_ENCODED_RUSTFLAGS")?;
+                env.unset(cx, "RUSTFLAGS")?;
+                env.unset(cx, "CARGO_ENCODED_RUSTFLAGS")?;
             } else {
                 // First, try with RUSTFLAGS because `nextest` subcommand sometimes doesn't work well with encoded flags.
                 if let Ok(v) = rustflags.encode_space_separated() {
                     env.set("RUSTFLAGS", &v)?;
-                    env.unset("CARGO_ENCODED_RUSTFLAGS")?;
+                    env.unset(cx, "CARGO_ENCODED_RUSTFLAGS")?;
                 } else {
                     env.set("CARGO_ENCODED_RUSTFLAGS", &rustflags.encode()?)?;
                 }
@@ -334,7 +339,7 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
         // First, try with RUSTDOCFLAGS because `nextest` subcommand sometimes doesn't work well with encoded flags.
         if let Ok(v) = rustdocflags.encode_space_separated() {
             env.set("RUSTDOCFLAGS", &v)?;
-            env.unset("CARGO_ENCODED_RUSTDOCFLAGS")?;
+            env.unset(cx, "CARGO_ENCODED_RUSTDOCFLAGS")?;
         } else {
             env.set("CARGO_ENCODED_RUSTDOCFLAGS", &rustdocflags.encode()?)?;
         }
@@ -348,21 +353,23 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
         let cflags_key = &format!("CFLAGS_{target_u}");
         // Use std::env instead of crate::env to match cc-rs's behavior.
         // https://github.com/rust-lang/cc-rs/blob/cc-v1.5.0/src/lib.rs#L4326
-        let mut cflags = match std::env::var_os(cflags_key) {
+        let mut cflags = match cx.env.raw_var_os(cflags_key) {
             Some(cflags) => cflags,
-            None => match std::env::var_os("TARGET_CFLAGS") {
+            None => match cx.env.raw_var_os("TARGET_CFLAGS") {
                 Some(cflags) => cflags,
-                None => std::env::var_os("CFLAGS").unwrap_or_default(),
+                None => cx.env.raw_var_os("CFLAGS").unwrap_or_default(),
             },
-        };
+        }
+        .to_owned();
         let cxxflags_key = &format!("CXXFLAGS_{target_u}");
-        let mut cxxflags = match std::env::var_os(cxxflags_key) {
+        let mut cxxflags = match cx.env.raw_var_os(cxxflags_key) {
             Some(cxxflags) => cxxflags,
-            None => match std::env::var_os("TARGET_CXXFLAGS") {
+            None => match cx.env.raw_var_os("TARGET_CXXFLAGS") {
                 Some(cxxflags) => cxxflags,
-                None => std::env::var_os("CXXFLAGS").unwrap_or_default(),
+                None => cx.env.raw_var_os("CXXFLAGS").unwrap_or_default(),
             },
-        };
+        }
+        .to_owned();
         let clang_flags = " -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic";
         cflags.push(clang_flags);
         cxxflags.push(clang_flags);
@@ -383,7 +390,7 @@ fn set_env(cx: &Context, env: &mut dyn EnvTarget, IsNextest(is_nextest): IsNexte
     Ok(())
 }
 
-fn run_test(cx: &Context) -> Result<()> {
+fn run_test(cx: &Context<'_>) -> Result<()> {
     let mut cargo = cx.cargo();
 
     set_env(cx, &mut cargo, IsNextest(false))?;
@@ -430,7 +437,7 @@ fn run_test(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn archive_nextest(cx: &Context) -> Result<()> {
+fn archive_nextest(cx: &Context<'_>) -> Result<()> {
     let mut cargo = cx.cargo();
 
     set_env(cx, &mut cargo, IsNextest(true))?;
@@ -447,7 +454,7 @@ fn archive_nextest(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn run_nextest(cx: &Context) -> Result<()> {
+fn run_nextest(cx: &Context<'_>) -> Result<()> {
     let mut cargo = cx.cargo();
 
     set_env(cx, &mut cargo, IsNextest(true))?;
@@ -488,7 +495,7 @@ fn run_nextest(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn run_run(cx: &Context) -> Result<()> {
+fn run_run(cx: &Context<'_>) -> Result<()> {
     let mut cargo = cx.cargo();
 
     set_env(cx, &mut cargo, IsNextest(false))?;
@@ -528,7 +535,7 @@ fn run_run(cx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn stdout_to_stderr(cx: &Context, cargo: &mut ProcessBuilder) {
+fn stdout_to_stderr(cx: &Context<'_>, cargo: &mut ProcessBuilder) {
     if cx.args.report.no_report
         || cx.args.report.output_dir.is_some()
         || cx.args.report.output_path.is_some()

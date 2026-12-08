@@ -32,7 +32,7 @@ use crate::{
     term,
 };
 
-pub(crate) fn generate(cx: &Context) -> Result<()> {
+pub(crate) fn generate(cx: &Context<'_>) -> Result<()> {
     if cx.args.report.no_report {
         return Ok(());
     }
@@ -181,7 +181,7 @@ fn show_missing_lines(
     Ok(())
 }
 
-fn open_report(cx: &Context, path: &Utf8Path) -> Result<()> {
+fn open_report(cx: &Context<'_>, path: &Utf8Path) -> Result<()> {
     match &cx.ws.config.doc.browser {
         Some(browser) => {
             cmd!(&browser.path)
@@ -195,7 +195,7 @@ fn open_report(cx: &Context, path: &Utf8Path) -> Result<()> {
     Ok(())
 }
 
-fn merge_profraw(cx: &Context) -> Result<()> {
+fn merge_profraw(cx: &Context<'_>) -> Result<()> {
     // Convert raw profile data.
     let mut input_files = String::new();
     for path in glob::glob(
@@ -387,7 +387,7 @@ impl BinariesMetadata {
 }
 
 impl ArchiveOutputs {
-    fn is_coverage_object(&self, cx: &Context, file: &Path, build: &Path) -> bool {
+    fn is_coverage_object(&self, cx: &Context<'_>, file: &Path, build: &Path) -> bool {
         if let Some(owner) = self.binaries.get(file) {
             // A local build may have replaced an archived binary in place.
             return match owner {
@@ -428,9 +428,9 @@ impl ArchiveOutputs {
     }
 }
 
-fn object_files(cx: &Context) -> Result<Vec<OsString>> {
+fn object_files(cx: &Context<'_>) -> Result<Vec<OsString>> {
     fn walk_target_dir<'a>(
-        cx: &'a Context,
+        cx: &'a Context<'a>,
         target_dir: &Utf8Path,
         archive_outputs: Option<&'a ArchiveOutputs>,
     ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
@@ -475,8 +475,8 @@ fn object_files(cx: &Context) -> Result<Vec<OsString>> {
     }
     /// Make the path relative if it's a descendent of the current working dir, otherwise just return
     /// the original path
-    fn make_relative<'a>(cx: &Context, p: &'a Path) -> &'a Path {
-        p.strip_prefix(&cx.current_dir).unwrap_or(p)
+    fn make_relative<'a>(cx: &Context<'_>, p: &'a Path) -> &'a Path {
+        p.strip_prefix(cx.ws.config.current_dir()).unwrap_or(p)
     }
 
     let re = pkg_hash_re(cx)?;
@@ -644,7 +644,7 @@ fn is_v2_layout_unit_dir(unit_dir: &Path, build_dir: &Path) -> bool {
     unit_dir.parent().and_then(Path::parent) == Some(build_dir)
 }
 
-fn pkg_hash_re(cx: &Context) -> Result<RegexVec> {
+fn pkg_hash_re(cx: &Context<'_>) -> Result<RegexVec> {
     let mut targets = BTreeSet::new();
     // Do not refer cx.workspace_members.include because it mixes --exclude and --exclude-from-report.
     for &id in &cx.ws.metadata.workspace_members {
@@ -767,7 +767,7 @@ impl ReportFormat {
         }
     }
 
-    fn use_color(self, cx: &Context) -> Option<&'static str> {
+    fn use_color(self, cx: &Context<'_>) -> Option<&'static str> {
         if matches!(self, Self::Json | Self::LCov | Self::Html) {
             // `llvm-cov export` doesn't have `-use-color` flag.
             // https://llvm.org/docs/CommandGuide/llvm-cov.html#llvm-cov-export
@@ -786,7 +786,7 @@ impl ReportFormat {
 
     fn generate_report(
         self,
-        cx: &Context,
+        cx: &Context<'_>,
         object_files: &[OsString],
         ignore_filename_regex: Option<&str>,
     ) -> Result<()> {
@@ -950,7 +950,7 @@ impl ReportFormat {
     /// Generates JSON to perform further analysis on it.
     fn get_json(
         self,
-        cx: &Context,
+        cx: &Context<'_>,
         object_files: &[OsString],
         ignore_filename_regex: Option<&String>,
     ) -> Result<LlvmCovJsonExport> {
@@ -977,7 +977,7 @@ impl ReportFormat {
     }
 }
 
-fn ignore_filename_regex(cx: &Context, object_files: &[OsString]) -> Result<Option<String>> {
+fn ignore_filename_regex(cx: &Context<'_>, object_files: &[OsString]) -> Result<Option<String>> {
     // On Windows, we should escape the separator.
     const SEPARATOR: &str = if cfg!(windows) { "\\\\" } else { "/" };
 
@@ -1053,13 +1053,13 @@ fn ignore_filename_regex(cx: &Context, object_files: &[OsString]) -> Result<Opti
                     out.push_abs_path(path);
                 }
             }
-            if let Some(path) = env::cargo_home_with_cwd(&cx.current_dir) {
+            if let Some(path) = env::cargo_home_with_cwd(cx.ws.config.current_dir()) {
                 // TODO: use os_str_to_str?
                 let path = regex::escape(&path.as_os_str().to_string_lossy());
                 let path = format!("^{path}{SEPARATOR}(registry|git){SEPARATOR}");
                 out.push(path);
             }
-            if let Some(path) = env::rustup_home_with_cwd(&cx.current_dir) {
+            if let Some(path) = env::rustup_home_with_cwd(cx.ws.config.current_dir()) {
                 out.push_abs_path(path.join("toolchains"));
             }
             for path in resolve_excluded_paths(cx) {
@@ -1103,7 +1103,7 @@ fn ignore_filename_regex(cx: &Context, object_files: &[OsString]) -> Result<Opti
     if out.0.is_empty() { Ok(None) } else { Ok(Some(out.0)) }
 }
 
-fn resolve_excluded_paths(cx: &Context) -> Vec<Utf8PathBuf> {
+fn resolve_excluded_paths(cx: &Context<'_>) -> Vec<Utf8PathBuf> {
     let excluded: Vec<_> = cx
         .workspace_members
         .excluded

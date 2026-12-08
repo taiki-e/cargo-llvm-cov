@@ -17,14 +17,17 @@ use crate::{
     cargo::{self, Workspace},
     cli::{self, Args, CleanOptions, UnresolvedArgs},
     context::Context,
-    fs,
+    env, fs,
     metadata::{PackageId, TargetKind},
     regex_vec::{RegexVec, RegexVecBuilder},
     term,
 };
 
-pub(crate) fn run((mut args, unresolved_args): (Args, UnresolvedArgs)) -> Result<()> {
-    let mut ws = Workspace::new(unresolved_args.manifest_path.as_deref(), None, false)?;
+pub(crate) fn run(
+    (mut args, unresolved_args): (Args, UnresolvedArgs),
+    env: &env::Snapshot,
+) -> Result<()> {
+    let mut ws = Workspace::new(unresolved_args.manifest_path.as_deref(), None, false, env)?;
     cli::merge_config_and_args(&mut ws, &mut None, &mut args.verbose, unresolved_args.color)?;
     drop(unresolved_args);
     term::set_coloring(&mut ws.config.term.color);
@@ -52,7 +55,7 @@ pub(crate) fn run((mut args, unresolved_args): (Args, UnresolvedArgs)) -> Result
 // - profraw
 // - doctest bins
 // - old reports
-pub(crate) fn clean_partial(cx: &Context) -> Result<()> {
+pub(crate) fn clean_partial(cx: &Context<'_>) -> Result<()> {
     if cx.args.clean.no_clean {
         return Ok(());
     }

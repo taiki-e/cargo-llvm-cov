@@ -19,15 +19,15 @@ use crate::{
     term,
 };
 
-pub(crate) struct Context {
+pub(crate) struct Context<'a> {
     pub(crate) ws: Workspace,
 
     pub(crate) args: Args,
 
     pub(crate) workspace_members: WorkspaceMembers,
-    pub(crate) current_dir: PathBuf,
+    pub(crate) env: &'a env::Snapshot,
 
-    // Paths to executables.
+    /// Paths to executables.
     pub(crate) current_exe: PathBuf,
     /// Path to llvm-cov, can be overridden with `LLVM_COV` environment variable.
     pub(crate) llvm_cov: PathBuf,
@@ -36,10 +36,10 @@ pub(crate) struct Context {
 
     /// `LLVM_COV_FLAGS` environment variable to pass additional flags to llvm-cov.
     /// (value: space-separated list)
-    pub(crate) llvm_cov_flags: Option<String>,
+    pub(crate) llvm_cov_flags: Option<&'a str>,
     /// `LLVM_PROFDATA_FLAGS` environment variable to pass additional flags to llvm-profdata.
     /// (value: space-separated list)
-    pub(crate) llvm_profdata_flags: Option<String>,
+    pub(crate) llvm_profdata_flags: Option<&'a str>,
 
     /// Whether `-Z doctest-in-workspace` is needed.
     pub(crate) need_doctest_in_workspace: bool,
@@ -47,13 +47,17 @@ pub(crate) struct Context {
     pub(crate) stable_coverage: bool,
 }
 
-impl Context {
-    pub(crate) fn new((mut args, unresolved_args): (Args, UnresolvedArgs)) -> Result<Self> {
+impl<'a> Context<'a> {
+    pub(crate) fn new(
+        (mut args, unresolved_args): (Args, UnresolvedArgs),
+        env: &'a env::Snapshot,
+    ) -> Result<Self> {
         let show_env = args.subcommand == Subcommand::ShowEnv;
         let mut ws = Workspace::new(
             unresolved_args.manifest_path.as_deref(),
             args.target.as_deref(),
             show_env,
+            env,
         )?;
         cli::merge_config_and_args(
             &mut ws,
@@ -89,7 +93,7 @@ impl Context {
             args.report.output_dir = Some(ws.default_output_dir.clone());
         }
         if !matches!(args.subcommand, Subcommand::Report { .. } | Subcommand::Clean)
-            && env::var_os("CARGO_LLVM_COV_SHOW_ENV").is_some()
+            && env.var_os("CARGO_LLVM_COV_SHOW_ENV").is_some()
         {
             if args.subcommand == Subcommand::ShowEnv {
                 warn!("nested show-env may not work correctly");
@@ -111,8 +115,8 @@ impl Context {
             warn!("nextest archive may not work with Cargo build-dir");
         }
 
-        let llvm_cov_env = env::var_os("LLVM_COV").map(PathBuf::from);
-        let llvm_profdata_env = env::var_os("LLVM_PROFDATA").map(PathBuf::from);
+        let llvm_cov_env = env.var_os("LLVM_COV").map(PathBuf::from);
+        let llvm_profdata_env = env.var_os("LLVM_PROFDATA").map(PathBuf::from);
         let llvm_tools_overridden = llvm_cov_env.is_some() || llvm_profdata_env.is_some();
         let (llvm_cov, llvm_profdata) = match (llvm_cov_env, llvm_profdata_env) {
             (Some(llvm_cov), Some(llvm_profdata)) => (llvm_cov, llvm_profdata),
@@ -158,9 +162,9 @@ impl Context {
                             "--toolchain",
                             toolchain
                         );
-                        let ask = match env::var_os("CARGO_LLVM_COV_SETUP") {
+                        let ask = match env.var_os("CARGO_LLVM_COV_SETUP") {
                             None => true,
-                            Some(ref v) if v == "yes" => false,
+                            Some(v) if v == "yes" => false,
                             Some(v) => {
                                 #[allow(clippy::unnecessary_debug_formatting)]
                                 if v != "no" {
@@ -175,6 +179,7 @@ impl Context {
                             }
                         };
                         ask_to_run(
+                            env,
                             &cmd,
                             ask,
                             "install the `llvm-tools-preview` component for the selected toolchain",
@@ -223,16 +228,16 @@ impl Context {
             bail!("no crates to be measured for coverage");
         }
 
-        let mut llvm_cov_flags = env::var("LLVM_COV_FLAGS")?;
+        let mut llvm_cov_flags = env.var("LLVM_COV_FLAGS")?;
         if llvm_cov_flags.is_none() {
-            llvm_cov_flags = env::var("CARGO_LLVM_COV_FLAGS")?;
+            llvm_cov_flags = env.var("CARGO_LLVM_COV_FLAGS")?;
             if llvm_cov_flags.is_some() {
                 warn!("CARGO_LLVM_COV_FLAGS is deprecated; consider using LLVM_COV_FLAGS instead");
             }
         }
-        let mut llvm_profdata_flags = env::var("LLVM_PROFDATA_FLAGS")?;
+        let mut llvm_profdata_flags = env.var("LLVM_PROFDATA_FLAGS")?;
         if llvm_profdata_flags.is_none() {
-            llvm_profdata_flags = env::var("CARGO_LLVM_PROFDATA_FLAGS")?;
+            llvm_profdata_flags = env.var("CARGO_LLVM_PROFDATA_FLAGS")?;
             if llvm_profdata_flags.is_some() {
                 warn!(
                     "CARGO_LLVM_PROFDATA_FLAGS is deprecated; consider using LLVM_PROFDATA_FLAGS instead"
@@ -275,7 +280,7 @@ impl Context {
             ws,
             args,
             workspace_members,
-            current_dir: env::current_dir().unwrap(),
+            env,
             current_exe: match env::current_exe() {
                 Ok(exe) => exe,
                 Err(e) => {
@@ -593,11 +598,11 @@ fn has_z_flag(args: &[String], name: &str) -> bool {
 }
 
 // Adapted from https://github.com/rust-lang/miri/blob/dba35d2be72f4b78343d1a0f0b4737306f310672/cargo-miri/src/util.rs#L181-L204
-fn ask_to_run(cmd: &ProcessBuilder, ask: bool, text: &str) -> Result<()> {
+fn ask_to_run(env: &env::Snapshot, cmd: &ProcessBuilder, ask: bool, text: &str) -> Result<()> {
     // Disable interactive prompts in CI (GitHub Actions, Travis, AppVeyor, etc).
     // Azure doesn't set `CI` though (nothing to see here, just Microsoft being Microsoft),
     // so we also check their `TF_BUILD`.
-    let is_ci = env::var_os("CI").is_some() || env::var_os("TF_BUILD").is_some();
+    let is_ci = env.var_os("CI").is_some() || env.var_os("TF_BUILD").is_some();
     if ask && !is_ci {
         let mut buf = String::new();
         eprint!("I will run {cmd} to {text}.\nProceed? [Y/n] ");

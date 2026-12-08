@@ -82,6 +82,7 @@ pub(crate) fn test_report(
 
 #[track_caller]
 pub(crate) fn assert_output(output_path: &Path, expected: &str) {
+    #[allow(clippy::disallowed_methods)] // use std::env::var_os since this is test test
     if env::var_os("CI").is_some() {
         let color = if env::var_os("GITHUB_ACTIONS").is_some() {
             &["-c", "color.ui=always"][..]

@@ -175,6 +175,7 @@ fn continuous_mode() {
     }
 }
 
+#[allow(clippy::disallowed_methods)] // use std::env::var_os since this is test test
 fn skip_nextest() -> bool {
     std::env::var_os("CI").is_none()
         && Command::new("cargo-nextest")
