@@ -27,7 +27,6 @@ pub(crate) struct Workspace {
     pub(crate) doctests_dir: Utf8PathBuf,
     pub(crate) profdata_file: Utf8PathBuf,
 
-    rustc: ProcessBuilder,
     pub(crate) target_for_config: cargo_config2::TargetTriple,
     pub(crate) target_is_windows: bool,
     pub(crate) rustc_version: cargo_config2::RustcVersion,
@@ -61,7 +60,6 @@ impl Workspace {
             bail!("invalid target directory name {triple:?}");
         }
         let target_is_windows = config.cfg::<TargetOs, _>(&target_for_config)? == TargetOs::windows;
-        let rustc = ProcessBuilder::from(config.rustc().clone());
         let mut rustc_version = config.rustc_version()?;
         rustc_version.nightly =
             rustc_version.nightly || env.var_os("RUSTC_BOOTSTRAP").unwrap_or_default() == "1";
@@ -115,7 +113,6 @@ impl Workspace {
             default_output_dir,
             doctests_dir,
             profdata_file,
-            rustc,
             target_for_config,
             target_is_windows,
             rustc_version,
@@ -132,7 +129,7 @@ impl Workspace {
     }
 
     pub(crate) fn rustc(&self) -> ProcessBuilder {
-        self.rustc.clone()
+        ProcessBuilder::from(self.config.rustc().clone())
     }
 
     // https://doc.rust-lang.org/nightly/rustc/command-line-arguments.html#--print-print-compiler-information
