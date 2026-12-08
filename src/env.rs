@@ -52,6 +52,10 @@ impl Snapshot {
     pub(crate) fn var_os_required(&self, key: &str) -> Result<&OsStr> {
         self.var_os(key).with_context(|| format!("{key} not set"))
     }
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
 }
 
 static IS_UNIX_TERMINAL: AtomicBool = AtomicBool::new(true);

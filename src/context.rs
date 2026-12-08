@@ -229,19 +229,19 @@ impl<'a> Context<'a> {
         }
 
         let mut llvm_cov_flags = env.var("LLVM_COV_FLAGS")?;
-        if llvm_cov_flags.is_none() {
-            llvm_cov_flags = env.var("CARGO_LLVM_COV_FLAGS")?;
-            if llvm_cov_flags.is_some() {
-                warn!("CARGO_LLVM_COV_FLAGS is deprecated; consider using LLVM_COV_FLAGS instead");
+        if env.contains_key("CARGO_LLVM_COV_FLAGS") {
+            warn!("CARGO_LLVM_COV_FLAGS is deprecated; consider using LLVM_COV_FLAGS instead");
+            if llvm_cov_flags.is_none() {
+                llvm_cov_flags = env.var("CARGO_LLVM_COV_FLAGS")?;
             }
         }
         let mut llvm_profdata_flags = env.var("LLVM_PROFDATA_FLAGS")?;
-        if llvm_profdata_flags.is_none() {
-            llvm_profdata_flags = env.var("CARGO_LLVM_PROFDATA_FLAGS")?;
-            if llvm_profdata_flags.is_some() {
-                warn!(
-                    "CARGO_LLVM_PROFDATA_FLAGS is deprecated; consider using LLVM_PROFDATA_FLAGS instead"
-                );
+        if env.contains_key("CARGO_LLVM_PROFDATA_FLAGS") {
+            warn!(
+                "CARGO_LLVM_PROFDATA_FLAGS is deprecated; consider using LLVM_PROFDATA_FLAGS instead"
+            );
+            if llvm_profdata_flags.is_none() {
+                llvm_profdata_flags = env.var("CARGO_LLVM_PROFDATA_FLAGS")?;
             }
         }
 
