@@ -1,0 +1,13 @@
+    1|       |// https://github.com/taiki-e/cargo-llvm-cov/issues/404
+    2|       |
+    3|       |// Both functions on one line: same line, different instantiation groups.
+    4|       |#[rustfmt::skip]
+    5|       |mod shared {
+    6|      1|    pub fn dead() -> u32 { 1 } pub fn live() -> u32 { 2 }
+                  ^0                     ^0^0
+    7|       |}
+    8|       |
+    9|       |#[test]
+   10|      1|fn live() {
+   11|      1|    assert_eq!(shared::live(), 2);
+   12|      1|}

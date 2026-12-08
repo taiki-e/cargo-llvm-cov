@@ -12,6 +12,10 @@ Note: In this file, do not use the hard wrap in the middle of a sentence for com
 
 ## [Unreleased]
 
+- Fix `--show-missing-lines` and `--fail-uncovered-lines` under-reporting lines that are missed by one function but covered by a function defined at a different source location, such as another function on the same line. Adds an `Uncovered Lines (per function):` section to the output. ([#404](https://github.com/taiki-e/cargo-llvm-cov/issues/404))
+
+  Compatibility Note: `--fail-uncovered-lines <N>` may now fail in cases that previously passed, since, like `llvm-cov report`'s file-summary Missed Lines, it now counts a line missed by a function even when a function at a different source location covers it.
+
 ## [0.9.4] - 2026-12-06
 
 - Add `--continuous-mode` flag to collect coverage from killed or crashed processes. ([#549](https://github.com/taiki-e/cargo-llvm-cov/pull/549))
