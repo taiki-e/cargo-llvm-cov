@@ -1053,13 +1053,13 @@ fn ignore_filename_regex(cx: &Context<'_>, object_files: &[OsString]) -> Result<
                     out.push_abs_path(path);
                 }
             }
-            if let Some(path) = env::cargo_home_with_cwd(cx.ws.config.current_dir()) {
+            if let Some(path) = cx.ws.config.cargo_home() {
                 // TODO: use os_str_to_str?
                 let path = regex::escape(&path.as_os_str().to_string_lossy());
                 let path = format!("^{path}{SEPARATOR}(registry|git){SEPARATOR}");
                 out.push(path);
             }
-            if let Some(path) = env::rustup_home_with_cwd(cx.ws.config.current_dir()) {
+            if let Some(path) = cx.ws.config.rustup_home() {
                 out.push_abs_path(path.join("toolchains"));
             }
             for path in resolve_excluded_paths(cx) {

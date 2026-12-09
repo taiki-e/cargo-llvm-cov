@@ -8,7 +8,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-pub(crate) use cargo_config2::{cargo_home_with_cwd, rustup_home_with_cwd};
 
 pub(crate) struct Snapshot(pub(crate) HashMap<String, OsString>);
 
