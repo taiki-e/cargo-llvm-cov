@@ -40,6 +40,7 @@ serde_json = "1"
 shell-escape = "0.1.5"
 tar = "0.4.40"
 termcolor = "1"
+toml_writer = "1"
 walkdir = "2.2.3"
 
 [dev-dependencies]

@@ -6,7 +6,7 @@
 // - https://doc.rust-lang.org/nightly/rustc/instrument-coverage.html
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt::Write as _,
     io::{self, BufWriter, Write as _},
     process::ExitCode,
@@ -112,6 +112,7 @@ trait EnvTarget {
         self.set_os(key, OsStr::new(value))
     }
     fn set_os(&mut self, key: &str, value: &OsStr) -> Result<()>;
+    fn add_arg(&mut self, arg: &str);
     fn unset(&mut self, cx: &Context<'_>, key: &str) -> Result<()>;
 }
 
@@ -119,6 +120,9 @@ impl EnvTarget for ProcessBuilder {
     fn set_os(&mut self, key: &str, value: &OsStr) -> Result<()> {
         self.env(key, value);
         Ok(())
+    }
+    fn add_arg(&mut self, arg: &str) {
+        self.arg(arg);
     }
     fn unset(&mut self, _cx: &Context<'_>, key: &str) -> Result<()> {
         self.env_remove(key);
@@ -140,6 +144,9 @@ impl<W: io::Write> EnvTarget for ShowEnvWriter<W> {
     }
     fn set_os(&mut self, key: &str, value: &OsStr) -> Result<()> {
         self.set(key, os_str_to_str(value)?)
+    }
+    fn add_arg(&mut self, arg: &str) {
+        warn!("cannot set argument `{arg}`");
     }
     fn unset(&mut self, cx: &Context<'_>, key: &str) -> Result<()> {
         if cx.env.var_os(key).is_some() {
@@ -347,39 +354,82 @@ fn set_env(
 
     // Set env vars for FFI coverage.
     if cx.args.build.include_ffi {
-        // https://github.com/rust-lang/cc-rs/blob/cc-v1.5.0/src/lib.rs#L4387
-        // Environment variables that use hyphens are not available in many environments, so we ignore them for now.
-        let target_u = target_u_lower(cx.ws.target_for_config.triple());
-        let cflags_key = &format!("CFLAGS_{target_u}");
-        // Use std::env instead of crate::env to match cc-rs's behavior.
-        // https://github.com/rust-lang/cc-rs/blob/cc-v1.5.0/src/lib.rs#L4326
-        let mut cflags = match cx.env.raw_var_os(cflags_key) {
-            Some(cflags) => cflags,
-            None => match cx.env.raw_var_os("TARGET_CFLAGS") {
-                Some(cflags) => cflags,
-                None => cx.env.raw_var_os("CFLAGS").unwrap_or_default(),
-            },
-        }
-        .to_owned();
-        let cxxflags_key = &format!("CXXFLAGS_{target_u}");
-        let mut cxxflags = match cx.env.raw_var_os(cxxflags_key) {
-            Some(cxxflags) => cxxflags,
-            None => match cx.env.raw_var_os("TARGET_CXXFLAGS") {
-                Some(cxxflags) => cxxflags,
-                None => cx.env.raw_var_os("CXXFLAGS").unwrap_or_default(),
-            },
-        }
-        .to_owned();
         let clang_flags = " -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic";
-        cflags.push(clang_flags);
-        cxxflags.push(clang_flags);
-        if cx.args.build.continuous_mode {
-            let relocation = " -mllvm --runtime-counter-relocation";
-            cflags.push(relocation);
-            cxxflags.push(relocation);
+        let relocation = " -mllvm --runtime-counter-relocation";
+        let host = cx.ws.config.host_triple()?;
+        for flags in ["CFLAGS", "CXXFLAGS"] {
+            // https://github.com/rust-lang/cc-rs/blob/cc-v1.13.0/src/lib.rs#L5725
+            let (target, kind) = match cx.args.build.target_restriction {
+                Some(cli::TargetRestriction::HostOnly) => (host, "HOST"),
+                Some(cli::TargetRestriction::TargetOnly) | None => {
+                    let target = cx.ws.target_for_config.triple();
+                    (target, if host == target { "HOST" } else { "TARGET" })
+                }
+            };
+            let target_u = target_u_lower(target);
+            let flags_target = &*format!("{flags}_{target}");
+            let flags_target_u = &*format!("{flags}_{target_u}");
+            let kind_flags = &*format!("{kind}_{flags}");
+            let mut found = None;
+            let mut config_env_force = vec![];
+            for key in (cx.args.subcommand != Subcommand::ShowEnv)
+                .then_some(flags_target)
+                .into_iter()
+                .chain([flags_target_u, kind_flags])
+                .chain(
+                    (cx.args.build.target_restriction.is_none()
+                        || cx.ws.target_for_config.triple() == host)
+                        .then_some(flags),
+                )
+            {
+                let config_env = cx.ws.config.env.get(key);
+                if let Some(cargo_config2::EnvConfigValue { value, force: true, .. }) = config_env {
+                    config_env_force.push((key, value));
+                    continue;
+                }
+                // Use raw_var_os instead of var_os to match cc-rs's behavior.
+                // https://github.com/rust-lang/cc-rs/blob/cc-v1.13.0/src/build_env.rs#L106
+                if let Some(var) = cx.env.raw_var_os(key) {
+                    found = Some((key, var.to_owned()));
+                    break;
+                }
+                if let Some(var) = config_env {
+                    found = Some((key, var.value.clone()));
+                    break;
+                }
+            }
+            let mut use_config_env_force = false;
+            let (key, mut var) = found.unwrap_or_else(|| {
+                if cx.ws.config.cargo_version().map_or(true, |v| v.major_minor() >= (1, 63)) {
+                    for (k, v) in config_env_force {
+                        if v.to_str().is_some() {
+                            use_config_env_force = true;
+                            return (k, v.clone());
+                        }
+                    }
+                }
+                // Environment variables that use hyphens are not available in many environments, so avoid it if not set.
+                (flags_target_u, OsString::new())
+            });
+            var.push(clang_flags);
+            if cx.args.build.continuous_mode {
+                var.push(relocation);
+            }
+            if use_config_env_force {
+                use toml_writer::WriteTomlValue as _;
+                // To override config's env var with force=true, we need to use --config.
+                let mut arg = String::from("--config=env.");
+                arg.push_str(key);
+                arg.push_str(".value=\"");
+                toml_writer::TomlStringBuilder::new(var.to_str().unwrap())
+                    .as_basic()
+                    .write_toml_value(&mut arg)?;
+                arg.push('"');
+                env.add_arg(&arg);
+            } else {
+                env.set_os(key, &var)?;
+            }
         }
-        env.set_os(cflags_key, &cflags)?;
-        env.set_os(cxxflags_key, &cxxflags)?;
     }
 
     // Set other env vars.
