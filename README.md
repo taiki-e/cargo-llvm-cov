@@ -32,6 +32,7 @@ This is a wrapper around rustc [`-C instrument-coverage`][instrument-coverage] a
     - [GitHub Actions and Codecov](#github-actions-and-codecov)
     - [GitLab CI](#gitlab-ci)
   - [Display coverage in VS Code](#display-coverage-in-vs-code)
+  - [Collect coverage for selected tests](#collect-coverage-for-selected-tests)
   - [Environment variables](#environment-variables)
   - [Additional JSON information](#additional-json-information)
 - [Installation](#installation)
@@ -757,6 +758,24 @@ cargo llvm-cov --lcov --output-path lcov.info
 ```
 
 You may need to click the "Watch" label in the bottom bar of VS Code to display coverage.
+
+### Collect coverage for selected tests
+
+When running tests via `cargo test` (the default), pass test name filters and other test binary options after `--`.
+
+For example, to generate an lcov report from a single test named `tests::test_add`, use `--exact` to match its full name:
+
+```sh
+cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add --exact
+```
+
+To run all tests whose names contain `tests::test_add`, omit `--exact`:
+
+```sh
+cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add
+```
+
+These filters select which tests run, not which code appears in the coverage report. Code that is only exercised by skipped tests can still appear as uncovered.
 
 ### Environment variables
 
