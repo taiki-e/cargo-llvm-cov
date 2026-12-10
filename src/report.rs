@@ -720,6 +720,39 @@ fn trybuild_metadata(ws: &Workspace, target_dir: &Utf8Path) -> Result<Vec<Metada
     Ok(metadata)
 }
 
+fn archived_workspace_root(cx: &Context<'_>) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct CargoMetadata {
+        workspace_root: PathBuf,
+    }
+
+    if !cx.args.subcommand.read_nextest_archive() {
+        return None;
+    }
+    let file = fs::open(cx.ws.target_dir.join("target/nextest/cargo-metadata.json")).ok()?;
+    let metadata: CargoMetadata = serde_json::from_reader(io::BufReader::new(file)).ok()?;
+    let root = metadata.workspace_root;
+    (root.is_absolute() && root != cx.ws.metadata.workspace_root.as_std_path()).then_some(root)
+}
+
+fn relativize_lcov_sources(lcov: &str, root: &Path) -> String {
+    let mut rewritten = String::with_capacity(lcov.len());
+    for line in lcov.lines() {
+        if let Some(path) = line
+            .strip_prefix("SF:")
+            .and_then(|path| Path::new(path).strip_prefix(root).ok())
+            .and_then(Path::to_str)
+        {
+            rewritten.push_str("SF:");
+            rewritten.push_str(path);
+        } else {
+            rewritten.push_str(line);
+        }
+        rewritten.push('\n');
+    }
+    rewritten
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ReportFormat {
     /// `llvm-cov report`
@@ -854,7 +887,12 @@ impl ReportFormat {
             if term::verbose() {
                 status!("Running", "{cmd}");
             }
-            let lcov = cmd.read_with_stderr()?;
+            let mut lcov = cmd.read_with_stderr()?;
+            // Nextest remaps execution to the current workspace, but llvm-cov export still
+            // reports the producer paths embedded in the archived binaries.
+            if let Some(root) = archived_workspace_root(cx) {
+                lcov = relativize_lcov_sources(&lcov, &root);
+            }
             // Convert to XML
             let cdata = lcov2cobertura::parse_lines(
                 lcov.as_bytes().lines(),
@@ -1173,6 +1211,13 @@ mod tests {
     use std::path::Path;
 
     use cargo_llvm_cov::json::UncoveredLines;
+
+    #[test]
+    fn relativize_lcov_sources() {
+        let lcov = "SF:producer/src/lib.rs\nDA:1,3\nend_of_record\nSF:producer-other/src/lib.rs\nSF:src/main.rs\n";
+        let expected = "SF:src/lib.rs\nDA:1,3\nend_of_record\nSF:producer-other/src/lib.rs\nSF:src/main.rs\n";
+        assert_eq!(super::relativize_lcov_sources(lcov, Path::new("producer")), expected);
+    }
 
     #[test]
     fn show_missing_lines() {

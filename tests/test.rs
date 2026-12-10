@@ -240,6 +240,32 @@ fn nextest_archive() {
 }
 
 #[test]
+fn nextest_archive_cobertura_workspace_remap() {
+    if skip_nextest() {
+        return;
+    }
+    let producer = test_project("bin_crate");
+    let consumer = test_project("bin_crate");
+    let archive = producer.path().join("coverage.tar.zst");
+    let output = consumer.path().join("coverage.xml");
+
+    cargo_llvm_cov_in("nextest-archive", producer.path())
+        .arg("--archive-file")
+        .arg(&archive)
+        .assert_success();
+    cargo_llvm_cov_in("nextest", consumer.path())
+        .args(["--cobertura", "--archive-file"])
+        .arg(&archive)
+        .arg("--workspace-remap")
+        .arg(consumer.path())
+        .arg("--output-path")
+        .arg(&output)
+        .assert_success();
+    let xml = fs::read_to_string(output).unwrap().replace('\\', "/");
+    assert!(xml.contains(r#"filename="src/main.rs""#), "{xml}");
+}
+
+#[test]
 fn nextest_archive_host_and_target() {
     if RUSTC_MINOR_VERSION < 88 {
         return; // trybuild requires Rust 1.88.
