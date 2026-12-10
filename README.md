@@ -763,17 +763,19 @@ You may need to click the "Watch" label in the bottom bar of VS Code to display 
 
 When running tests via `cargo test` (the default), pass test name filters and other test binary options after `--`.
 
-For example, to generate an lcov report from a single test named `tests::test_add`, use `--exact` to match its full name:
+For example, to generate an lcov report using the full test name `tests::test_add` as a filter, use `--exact`:
 
 ```sh
 cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add --exact
 ```
 
-To run all tests whose names contain `tests::test_add`, omit `--exact`:
+To match test names containing `tests::test_add`, omit `--exact`:
 
 ```sh
 cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add
 ```
+
+Test name filters apply to each selected test binary, and ignored tests are still skipped by default.
 
 These filters select which tests run, not which code appears in the coverage report. Code that is only exercised by skipped tests can still appear as uncovered.
 
