@@ -433,7 +433,7 @@ fn object_files(cx: &Context<'_>) -> Result<Vec<OsString>> {
         cx: &'a Context<'a>,
         target_dir: &Utf8Path,
         archive_outputs: Option<&'a ArchiveOutputs>,
-    ) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
+    ) -> impl Iterator<Item = walkdir::DirEntry> + 'a + use<'a> {
         let build_dir = target_dir.join("build");
         WalkDir::new(target_dir)
             .into_iter()

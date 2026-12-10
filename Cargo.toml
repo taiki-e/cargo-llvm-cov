@@ -1,7 +1,7 @@
 [package]
 name = "cargo-llvm-cov"
 version = "0.9.4" #publish:version
-edition = "2021"
+edition = "2024"
 # NB: Sync with the MSRV in "From source" section in README.md.
 rust-version = "1.87" # For ruzstd
 license = "Apache-2.0 OR MIT"
