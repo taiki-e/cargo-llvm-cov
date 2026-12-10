@@ -4,9 +4,8 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     ffi::OsString,
-    fmt,
-    path::PathBuf,
-    process::{ExitCode, ExitStatus, Output},
+    fmt, io,
+    process::{Command, ExitCode, ExitStatus, Output, Stdio},
     str,
     sync::atomic::{AtomicU8, Ordering},
 };
@@ -43,8 +42,6 @@ pub(crate) struct ProcessBuilder {
     args: Vec<OsString>,
     /// The environment variables in the process's environment.
     env: BTreeMap<String, Option<OsString>>,
-    /// The working directory where the process will execute.
-    dir: Option<PathBuf>,
     stdout_to_stderr: bool,
     /// `true` to include environment variables in display.
     display_env_vars: Cell<bool>,
@@ -65,7 +62,6 @@ impl ProcessBuilder {
             program: program.into(),
             args: vec![],
             env: BTreeMap::new(),
-            dir: None,
             stdout_to_stderr: false,
             display_env_vars: Cell::new(false),
         };
@@ -105,13 +101,7 @@ impl ProcessBuilder {
         self
     }
 
-    /// Set the working directory where the process will execute.
-    pub(crate) fn dir(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.dir = Some(path.into());
-        self
-    }
-
-    /// Enables [`duct::Expression::stdout_to_stderr`].
+    /// Redirects the child's stdout to the parent's stderr.
     pub(crate) fn stdout_to_stderr(&mut self) -> &mut Self {
         self.stdout_to_stderr = true;
         self
@@ -126,18 +116,18 @@ impl ProcessBuilder {
     /// Executes a process, waiting for completion, and mapping non-zero exit
     /// status to an error.
     pub(crate) fn run(&self) -> Result<Output> {
-        self.run_expr(self.build())
+        let stdout = if self.stdout_to_stderr { io::stderr().into() } else { Stdio::inherit() };
+        self.run_command(stdout, Stdio::inherit())
     }
 
     /// Executes a process, captures its stdio output, returning the captured
     /// output, or an error if non-zero exit status.
     pub(crate) fn run_with_output(&self) -> Result<Output> {
-        self.run_expr(self.build().stdout_capture().stderr_capture())
+        self.run_command(Stdio::piped(), Stdio::piped())
     }
 
-    #[allow(clippy::needless_pass_by_value)]
-    fn run_expr(&self, expr: duct::Expression) -> Result<Output> {
-        let output = expr.unchecked().run().with_context(|| {
+    fn run_command(&self, stdout: Stdio, stderr: Stdio) -> Result<Output> {
+        let output = self.output(stdout, stderr).with_context(|| {
             process_error(format!("could not execute process {self}"), None, None)
         })?;
         if output.status.success() {
@@ -157,55 +147,52 @@ impl ProcessBuilder {
     /// Executes a process, captures its stdio output, returning the captured
     /// standard output as a `String`.
     pub(crate) fn read(&self) -> Result<String> {
-        self.read_stdout(self.build().stderr_capture())
+        self.read_stdout(Stdio::piped())
     }
 
     /// Executes a process, captures its stdout output, returning the captured
     /// standard output as a `String`.
     pub(crate) fn read_with_stderr(&self) -> Result<String> {
-        self.read_stdout(self.build())
+        self.read_stdout(Stdio::inherit())
     }
 
-    #[allow(clippy::needless_pass_by_value)]
-    fn read_stdout(&self, expr: duct::Expression) -> Result<String> {
+    fn read_stdout(&self, stderr: Stdio) -> Result<String> {
         assert!(!self.stdout_to_stderr);
-        let output = self.run_expr(expr.stdout_capture())?;
-        let mut output = String::from_utf8(output.stdout)
-            .with_context(|| format!("failed to parse output from {self}"))?;
+        let output = self.run_command(Stdio::piped(), stderr)?;
+        Self::decode_stdout(output.stdout)
+            .with_context(|| format!("failed to parse output from {self}"))
+    }
+
+    /// Reads stdout for a best-effort probe without recording a failure exit code.
+    pub(crate) fn read_optional(&self) -> Option<String> {
+        assert!(!self.stdout_to_stderr);
+        let output = self.output(Stdio::piped(), Stdio::null()).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Self::decode_stdout(output.stdout).ok()
+    }
+
+    fn decode_stdout(bytes: Vec<u8>) -> Result<String, std::string::FromUtf8Error> {
+        let mut output = String::from_utf8(bytes)?;
         while output.ends_with('\n') || output.ends_with('\r') {
             output.pop();
         }
         Ok(output)
     }
 
-    /// Reads stdout for a best-effort probe without recording a failure exit code.
-    pub(crate) fn read_optional(&self) -> Option<String> {
-        assert!(!self.stdout_to_stderr);
-        self.build().stderr_null().read().ok()
-    }
-
-    fn build(&self) -> duct::Expression {
-        let mut cmd = duct::cmd(&*self.program, &self.args);
-
-        for (k, v) in &self.env {
-            match v {
-                Some(v) => {
-                    cmd = cmd.env(k, v);
-                }
-                None => {
-                    cmd = cmd.env_remove(k);
-                }
+    fn output(&self, stdout: Stdio, stderr: Stdio) -> io::Result<Output> {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.args);
+        for (key, value) in &self.env {
+            if let Some(value) = value {
+                cmd.env(key, value);
+            } else {
+                cmd.env_remove(key);
             }
         }
-
-        if let Some(path) = &self.dir {
-            cmd = cmd.dir(path);
-        }
-        if self.stdout_to_stderr {
-            cmd = cmd.stdout_to_stderr();
-        }
-
-        cmd
+        // Command::output defaults to closing stdin, but cargo run and test may need it.
+        cmd.stdin(Stdio::inherit()).stdout(stdout).stderr(stderr).output()
     }
 }
 

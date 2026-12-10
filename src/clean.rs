@@ -136,7 +136,7 @@ fn clean_ws(
             cmd.arg(format!("-{}", "v".repeat(verbose as usize)));
         }
         options.cargo_args(&mut cmd);
-        cmd.dir(&ws.metadata.workspace_root);
+        cmd.arg("--manifest-path").arg(&ws.current_manifest);
         if let Err(e) = if verbose > 0 { cmd.run() } else { cmd.run_with_output() } {
             warn!("{e:#}");
         }

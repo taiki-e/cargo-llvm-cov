@@ -26,7 +26,6 @@ pkg-fmt = "tgz"
 anyhow = "1.0.47"
 camino = "1.0.5"
 cargo-config2 = "0.1.49"
-duct = { version = "1", default-features = false }
 glob = "0.3"
 lcov2cobertura = "1.0.1"
 lexopt = "0.3"
