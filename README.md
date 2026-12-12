@@ -463,6 +463,8 @@ cargo llvm-cov clean --workspace # remove artifacts that may affect the coverage
 cargo llvm-cov --no-clean
 ```
 
+If raw profile files are consuming disk space but you want to retain compiled test binaries and other build artifacts, use `cargo llvm-cov clean --profraw-only`. It removes `*.profraw` files without performing the broader workspace cleanup.
+
 ### Collect coverage from killed processes
 
 By default, a process writes coverage counters when it exits normally. To collect coverage from processes that killed by a signal (or crashed), enable LLVM's [continuous mode](https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program) to write coverage counters continuously, and wait for the child to exit before generating the report.
