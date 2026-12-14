@@ -22,7 +22,7 @@ const ENV_PRE_EXISTING: &str = "__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING";
 // -----------------------------------------------------------------------------
 // For caller
 
-pub(crate) fn use_wrapper(cx: &Context) -> bool {
+pub(crate) fn use_wrapper(cx: &Context<'_>) -> bool {
     if cx.args.build.no_rustc_wrapper {
         // Explicitly disabled.
         return false;
@@ -30,14 +30,14 @@ pub(crate) fn use_wrapper(cx: &Context) -> bool {
     true
 }
 
-pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) -> Result<()> {
+pub(crate) fn set_env(cx: &Context<'_>, env: &mut dyn EnvTarget, rustflags: &Flags) -> Result<()> {
     if !use_wrapper(cx) {
         // Handle nested calls.
-        if env::var_os(ENV_ENABLED).is_some() {
-            if let Some(pre_existing_wrapper) = env::var_os(ENV_PRE_EXISTING) {
-                env.set_os("RUSTC_WRAPPER", &pre_existing_wrapper)?;
+        if cx.env.var_os(ENV_ENABLED).is_some() {
+            if let Some(pre_existing_wrapper) = cx.env.var_os(ENV_PRE_EXISTING) {
+                env.set_os("RUSTC_WRAPPER", pre_existing_wrapper)?;
             } else {
-                env.unset("RUSTC_WRAPPER")?;
+                env.unset(cx, "RUSTC_WRAPPER")?;
             }
         }
         return Ok(());
@@ -58,8 +58,8 @@ pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) 
         env.set(ENV_COVERAGE_TARGET, coverage_target)?;
         env.set(ENV_HOST, host_triple)?;
     } else {
-        env.unset(ENV_COVERAGE_TARGET)?;
-        env.unset(ENV_HOST)?;
+        env.unset(cx, ENV_COVERAGE_TARGET)?;
+        env.unset(cx, ENV_HOST)?;
     }
     let mut crates = String::new();
     for &id in &cx.ws.metadata.workspace_members {
@@ -77,7 +77,7 @@ pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) 
     crates.pop(); // drop trailing coma
     env.set(ENV_CRATE_NAMES, &crates)?;
     if cx.args.dep_coverage.is_empty() {
-        env.unset(ENV_DEP_PACKAGES)?;
+        env.unset(cx, ENV_DEP_PACKAGES)?;
     } else {
         env.set(ENV_DEP_PACKAGES, &cx.args.dep_coverage.join(","))?;
     }
@@ -85,7 +85,7 @@ pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) 
     if let Some(pre_existing_wrapper) = cx.ws.config.build.rustc_wrapper.as_deref() {
         env.set_os(ENV_PRE_EXISTING, pre_existing_wrapper.as_os_str())?;
     } else {
-        env.unset(ENV_PRE_EXISTING)?;
+        env.unset(cx, ENV_PRE_EXISTING)?;
     }
     Ok(())
 }
@@ -93,8 +93,8 @@ pub(crate) fn set_env(cx: &Context, env: &mut dyn EnvTarget, rustflags: &Flags) 
 // -----------------------------------------------------------------------------
 // For callee
 
-pub(crate) fn is_enabled() -> bool {
-    if env::var_os(ENV_ENABLED).is_none() {
+pub(crate) fn is_enabled(env: &env::Snapshot) -> bool {
+    if env.var_os(ENV_ENABLED).is_none() {
         return false;
     }
     let mut args = env::args_os();
@@ -111,15 +111,15 @@ pub(crate) fn is_enabled() -> bool {
     true
 }
 
-pub(crate) fn try_main() -> Result<()> {
-    debug_assert!(is_enabled());
+pub(crate) fn try_main(env: &env::Snapshot) -> Result<()> {
+    debug_assert!(is_enabled(env));
 
     // Parse arguments.
     let mut raw_args = env::args_os();
     raw_args.next(); // cargo-llvm-cov
-    let rustc_or_wrapper = if let Some(pre_existing_wrapper) = env::var_os(ENV_PRE_EXISTING) {
+    let rustc_or_wrapper = if let Some(pre_existing_wrapper) = env.var_os(ENV_PRE_EXISTING) {
         // pre-existing rustc-wrapper
-        pre_existing_wrapper
+        pre_existing_wrapper.to_owned()
     } else {
         // rustc or rustc-workspace-wrapper
         raw_args.next().context("invalid arguments for rustc-wrapper")?
@@ -146,21 +146,22 @@ pub(crate) fn try_main() -> Result<()> {
     };
 
     // Fetch context from env vars.
-    let crate_names = env::var_required(ENV_CRATE_NAMES)?;
+    let crate_names = env.var_required(ENV_CRATE_NAMES)?;
     let mut crate_names = crate_names.split(',');
-    let wrapper_rustflags = Flags::from_encoded(&env::var_required(ENV_RUSTFLAGS)?).flags;
-    let coverage_target = env::var_os(ENV_COVERAGE_TARGET);
-    let host = if coverage_target.is_some() { Some(env::var_os_required(ENV_HOST)?) } else { None };
+    let wrapper_rustflags = Flags::from_encoded(env.var_required(ENV_RUSTFLAGS)?).flags;
+    let coverage_target = env.var_os(ENV_COVERAGE_TARGET);
+    let host = if coverage_target.is_some() { Some(env.var_os_required(ENV_HOST)?) } else { None };
 
     // Cargo supplies the package name even when lib.name differs. Match its crate
     // name too, so nested rustc calls do not reuse a parent unit's package name.
-    let is_dependency = env::var(ENV_DEP_PACKAGES)?.is_some_and(|names| {
-        env::var_os("CARGO_CRATE_NAME").as_deref() == Some(&crate_name)
-            && env::var_os("CARGO_PKG_NAME").is_some_and(|pkg| names.split(',').any(|n| n == pkg))
+    let is_dependency = env.var(ENV_DEP_PACKAGES)?.is_some_and(|names| {
+        env.var_os("CARGO_CRATE_NAME") == Some(&crate_name)
+            && env.var_os("CARGO_PKG_NAME").is_some_and(|pkg| names.split(',').any(|n| n == pkg))
     });
     let apply_wrapper_rustflags = (is_dependency || crate_names.any(|name| name == crate_name))
-        && coverage_target
-            .is_none_or(|coverage_target| coverage_target == target.unwrap_or(host.unwrap()));
+        && coverage_target.is_none_or(|coverage_target| {
+            coverage_target == target.as_deref().unwrap_or_else(|| host.unwrap())
+        });
 
     run_rustc_wrapper(
         rustc_or_wrapper,

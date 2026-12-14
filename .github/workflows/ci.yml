@@ -16,6 +16,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_GIT_FETCH_WITH_CLI: true
   CARGO_NET_RETRY: 10
+  CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   RUSTFLAGS: -D warnings
@@ -32,7 +33,7 @@ concurrency:
 
 jobs:
   tidy:
-    uses: taiki-e/github-actions/.github/workflows/tidy.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
+    uses: taiki-e/github-actions/.github/workflows/tidy.yml@9e77d7572c2db18432be076a61194ff369d781f4 # 2026.12.9
     permissions:
       security-events: write # for github/codeql-action/*
     with:
@@ -40,20 +41,20 @@ jobs:
       docs: false
   codeql:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/codeql.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
+    uses: taiki-e/github-actions/.github/workflows/codeql.yml@9e77d7572c2db18432be076a61194ff369d781f4 # 2026.12.9
     permissions:
       security-events: write # for github/codeql-action/*
     with:
       language: rust
   miri:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
+    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@9e77d7572c2db18432be076a61194ff369d781f4 # 2026.12.9
   msrv:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
+    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@9e77d7572c2db18432be076a61194ff369d781f4 # 2026.12.9
   release-dry-run:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@d60460d9e528f301ee0294c6eb37f00be9cca176 # 2026.12.6
+    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@9e77d7572c2db18432be076a61194ff369d781f4 # 2026.12.9
 
   test:
     needs: tidy
@@ -86,7 +87,7 @@ jobs:
         with:
           tool: rust@${{ matrix.rust }},cargo-hack,cargo-minimal-versions,nextest
           fallback: none
-      - uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
+      - uses: taiki-e/setup-cross-toolchain-action@badc3f6f9c8610857f621ec458a1507c54bf4484 # v1.44.1
         with:
           target: ${{ matrix.target }}
         if: matrix.target != ''

@@ -32,6 +32,9 @@ disallowed-methods = [
     { path = "std::path::Path::read_dir", replacement = "fs::read_dir" },
     { path = "std::path::Path::read_link", replacement = "fs::read_link" },
     { path = "std::path::Path::symlink_metadata", replacement = "fs::symlink_metadata" },
+    # env
+    { path = "std::env::var", replacement = "env::Snapshot::var" },
+    { path = "std::env::var_os", replacement = "env::Snapshot::var_os" },
 ]
 disallowed-types = [
     # For better error messages, we use crate::fs for bin/lib and fs-err crate (imported as `fs`) for test.

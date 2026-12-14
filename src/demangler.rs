@@ -21,12 +21,12 @@ pub(crate) fn set_env(cmd: &mut ProcessBuilder) {
 // -----------------------------------------------------------------------------
 // For callee
 
-pub(crate) fn is_enabled() -> bool {
-    env::var_os(ENV_ENABLED).is_some()
+pub(crate) fn is_enabled(env: &env::Snapshot) -> bool {
+    env.var_os(ENV_ENABLED).is_some()
 }
 
-pub(crate) fn try_main() -> Result<()> {
-    debug_assert!(is_enabled());
+pub(crate) fn try_main(env: &env::Snapshot) -> Result<()> {
+    debug_assert!(is_enabled(env));
 
     // Parse arguments.
     let mut args = env::args_os();
