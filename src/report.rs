@@ -1215,7 +1215,8 @@ mod tests {
     #[test]
     fn relativize_lcov_sources() {
         let lcov = "SF:producer/src/lib.rs\nDA:1,3\nend_of_record\nSF:producer-other/src/lib.rs\nSF:src/main.rs\n";
-        let expected = "SF:src/lib.rs\nDA:1,3\nend_of_record\nSF:producer-other/src/lib.rs\nSF:src/main.rs\n";
+        let expected =
+            "SF:src/lib.rs\nDA:1,3\nend_of_record\nSF:producer-other/src/lib.rs\nSF:src/main.rs\n";
         assert_eq!(super::relativize_lcov_sources(lcov, Path::new("producer")), expected);
     }
 
