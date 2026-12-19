@@ -1,0 +1,6 @@
+[package]
+name = "show-missing-lines-same-group-disjoint"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]

@@ -1,0 +1,36 @@
+    1|       |// https://github.com/taiki-e/cargo-llvm-cov/issues/404
+    2|       |
+    3|      3|fn classify<T: PartialOrd + Default>(x: T) -> &'static str {
+    4|      3|    if x > T::default() {
+    5|      2|        return "positive";
+    6|      1|    }
+    7|      1|    "other"
+    8|      3|}
+  ------------------
+  | show_missing_lines_same_group_asymmetric::classify::<f32>:
+  |    3|      1|fn classify<T: PartialOrd + Default>(x: T) -> &'static str {
+  |    4|      1|    if x > T::default() {
+  |    5|      1|        return "positive";
+  |    6|      0|    }
+  |    7|      0|    "other"
+  |    8|      1|}
+  ------------------
+  | show_missing_lines_same_group_asymmetric::classify::<i32>:
+  |    3|      2|fn classify<T: PartialOrd + Default>(x: T) -> &'static str {
+  |    4|      2|    if x > T::default() {
+  |    5|      1|        return "positive";
+  |    6|      1|    }
+  |    7|      1|    "other"
+  |    8|      2|}
+  ------------------
+    9|       |
+   10|       |#[test]
+   11|      1|fn both_branches_i32() {
+   12|      1|    assert_eq!(classify(1_i32), "positive");
+   13|      1|    assert_eq!(classify(-1_i32), "other");
+   14|      1|}
+   15|       |
+   16|       |#[test]
+   17|      1|fn one_branch_f32() {
+   18|      1|    assert_eq!(classify(1.0_f32), "positive");
+   19|      1|}

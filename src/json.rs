@@ -4,7 +4,7 @@
 // TODO: reflect https://github.com/llvm/llvm-project/commit/8ecbb0404d740d1ab173554e47cef39cd5e3ef8c#diff-e5de2b538138d03e13b43901f61adc61992516c742991ebaf1a13f2f8623910a?
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
 };
 
@@ -143,8 +143,29 @@ impl CodeCovJsonExport {
     }
 }
 
-/// Files -> list of uncovered lines.
-pub type UncoveredLines = BTreeMap<String, Vec<u64>>;
+/// A source line that is missed by every function in an InstantiationGroup but
+/// covered by some function in another group in the same file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerFunctionLine {
+    pub line: u64,
+    /// Mangled function names responsible for the missed line. The report layer
+    /// formats them via `rustc_demangle`.
+    pub function_names: Vec<String>,
+}
+
+/// Per-file uncovered lines, split into whole-file and per-function cases
+/// to follow `llvm-cov report`'s file-summary accounting across InstantiationGroups.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UncoveredFile {
+    /// Lines for which no function in the file has any covered region.
+    pub whole_file_missed: Vec<u64>,
+    /// Lines covered by some function in the file but by no function in the
+    /// InstantiationGroup of the functions that miss them.
+    pub per_function_missed: Vec<PerFunctionLine>,
+}
+
+/// Files -> uncovered info.
+pub type UncoveredLines = BTreeMap<String, UncoveredFile>;
 
 #[non_exhaustive]
 #[derive(Clone, Copy)]
@@ -212,80 +233,125 @@ impl LlvmCovJsonExport {
     }
 
     /// Gets the list of uncovered lines of all files.
+    ///
+    /// Follows `llvm-cov report`'s file-summary line accounting, which is computed
+    /// per InstantiationGroup (functions sharing a source location, e.g. multiple
+    /// instantiations of one generic) and then summed across groups. See
+    /// `llvm/tools/llvm-cov/CoverageSummaryInfo.cpp`
+    /// `sumRegions` and `FunctionCoverageSummary::get(Group, Summaries)`, and
+    /// `llvm/lib/ProfileData/Coverage/CoverageMapping.cpp` `FunctionInstantiationSetCollector`.
+    ///
+    /// Rule, per function F (only `kind == 0` Code regions are considered):
+    /// - `func_lines(F)` = lines touched by some Code region in F.
+    /// - `func_covered(F)` = lines L where some Code region in F has `count > 0`.
+    /// - Group F into `(file, (first_region.line_start, first_region.column_start))`.
+    /// - For each L in `func_lines(F)` that no function in F's group covers, emit
+    ///   `(L, F.name)`.
+    ///
+    /// LLVM merges a group by taking the maximum covered-line count and the maximum
+    /// line count over its instantiations, so it counts a group as missing lines
+    /// when its instantiations each miss lines that another one covers; this rule
+    /// reports no missed line in that case.
+    ///
+    /// Output partition: a missed line L is "whole-file" if no function anywhere in
+    /// the file covers L; otherwise it is "per-function" (the file is covered
+    /// elsewhere, but specific functions contribute the miss).
     #[must_use]
     pub fn get_uncovered_lines(&self, ignore_filename_regex: Option<&str>) -> UncoveredLines {
-        let mut uncovered_files: UncoveredLines = BTreeMap::new();
-        let mut covered_files: UncoveredLines = BTreeMap::new();
         let re = ignore_filename_regex.map(|s| Regex::new(s).unwrap());
+
+        // (file, group_key) -> functions in that InstantiationGroup. group_key =
+        // (first_region.line_start, first_region.column_start), matching LLVM's
+        // FunctionInstantiationSetCollector.
+        let mut groups: BTreeMap<(String, (u64, u64)), Vec<GroupedFunction>> = BTreeMap::new();
+        let mut covered_anywhere: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+
         for data in &self.data {
-            if let Some(ref functions) = data.functions {
-                // Iterate over all functions inside the coverage data.
-                for function in functions {
-                    if function.filenames.is_empty() {
+            let Some(ref functions) = data.functions else { continue };
+            for function in functions {
+                if function.filenames.is_empty() || function.regions.is_empty() {
+                    continue;
+                }
+                let file_name = &function.filenames[0];
+                if let Some(ref re) = re {
+                    if re.is_match(file_name) {
                         continue;
                     }
-                    let file_name = &function.filenames[0];
-                    if let Some(ref re) = re {
-                        if re.is_match(file_name) {
-                            continue;
-                        }
-                    }
-                    let mut lines: BTreeMap<u64, u64> = BTreeMap::new();
-                    // Iterate over all possible regions inside a function:
-                    for region in &function.regions {
-                        // LineStart, ColumnStart, LineEnd, ColumnEnd, ExecutionCount, FileID, ExpandedFileID, Kind
-                        let line_start = region.0;
-                        let line_end = region.2;
-                        let exec_count = region.4;
-                        // Remember the execution count for each line of that region:
-                        for line in line_start..=line_end {
-                            *lines.entry(line).or_insert(0) += exec_count;
-                        }
-                    }
+                }
 
-                    let mut uncovered_lines: Vec<u64> = lines
-                        .iter()
-                        .filter(|(_line, exec_count)| **exec_count == 0)
-                        .map(|(line, _exec_count)| *line)
-                        .collect();
-                    let mut covered_lines: Vec<u64> = lines
-                        .iter()
-                        .filter(|(_line, exec_count)| **exec_count > 0)
-                        .map(|(line, _exec_count)| *line)
-                        .collect();
-                    if !uncovered_lines.is_empty() {
-                        uncovered_files
-                            .entry(file_name.clone())
-                            .or_default()
-                            .append(&mut uncovered_lines);
+                let first = &function.regions[0];
+                let group_key = (first.line_start(), first.column_start());
+
+                let mut lines = BTreeSet::new();
+                let mut covered = BTreeSet::new();
+                for region in &function.regions {
+                    if !region.is_code_region() {
+                        continue;
                     }
-                    if !covered_lines.is_empty() {
-                        covered_files
-                            .entry(file_name.clone())
-                            .or_default()
-                            .append(&mut covered_lines);
+                    for line in RegionLocation::from(region).lines() {
+                        lines.insert(line);
+                        if region.execution_count() > 0 {
+                            covered.insert(line);
+                        }
                     }
+                }
+                if lines.is_empty() {
+                    continue;
+                }
+
+                covered_anywhere.entry(file_name.clone()).or_default().extend(&covered);
+
+                groups.entry((file_name.clone(), group_key)).or_default().push(GroupedFunction {
+                    name: function.name.clone(),
+                    lines,
+                    covered,
+                });
+            }
+        }
+
+        // file -> line -> responsible mangled function names.
+        let mut all_missed: BTreeMap<String, BTreeMap<u64, Vec<String>>> = BTreeMap::new();
+
+        for ((file_name, _group_key), instances) in &groups {
+            let group_covered: BTreeSet<u64> =
+                instances.iter().flat_map(|f| &f.covered).copied().collect();
+
+            for f in instances {
+                for line in f.lines.difference(&group_covered) {
+                    all_missed
+                        .entry(file_name.clone())
+                        .or_default()
+                        .entry(*line)
+                        .or_default()
+                        .push(f.name.clone());
                 }
             }
         }
 
-        for uncovered_file in &mut uncovered_files {
-            // Check if a line is both covered and non-covered. It's covered in this case.
-            let file_name = uncovered_file.0;
-            let uncovered_lines = uncovered_file.1;
-            if let Some(covered_lines) = covered_files.get(file_name) {
-                uncovered_lines.retain(|&x| !covered_lines.contains(&x));
+        let mut result: UncoveredLines = BTreeMap::new();
+        for (file_name, line_map) in all_missed {
+            let file_covered = covered_anywhere.get(&file_name);
+            let mut uncovered_file = UncoveredFile::default();
+            for (line, mut names) in line_map {
+                let covered_elsewhere = file_covered.is_some_and(|c| c.contains(&line));
+                if covered_elsewhere {
+                    names.sort();
+                    names.dedup();
+                    uncovered_file
+                        .per_function_missed
+                        .push(PerFunctionLine { line, function_names: names });
+                } else {
+                    uncovered_file.whole_file_missed.push(line);
+                }
             }
-
-            // Remove duplicates.
-            uncovered_lines.sort_unstable();
-            uncovered_lines.dedup();
+            if !uncovered_file.whole_file_missed.is_empty()
+                || !uncovered_file.per_function_missed.is_empty()
+            {
+                result.insert(file_name, uncovered_file);
+            }
         }
 
-        // Remove empty keys.
-        uncovered_files.retain(|_, v| !v.is_empty());
-
-        uncovered_files
+        result
     }
 
     pub fn count_uncovered_functions(&self) -> Result<u64> {
@@ -466,6 +532,11 @@ impl Region {
     fn kind(&self) -> u64 {
         self.7
     }
+    /// Whether this is a `CounterMappingRegion::CodeRegion` (kind 0), as opposed to an expansion,
+    /// skipped, or gap region.
+    fn is_code_region(&self) -> bool {
+        self.kind() == 0
+    }
 }
 
 impl fmt::Debug for Region {
@@ -507,6 +578,14 @@ impl RegionLocation {
     fn lines(&self) -> impl Iterator<Item = u64> {
         self.start_line..=self.end_line
     }
+}
+
+/// One function's contribution to its InstantiationGroup, with kind=0 region
+/// data pre-expanded into per-line sets.
+struct GroupedFunction {
+    name: String,
+    lines: BTreeSet<u64>,
+    covered: BTreeSet<u64>,
 }
 
 /// Object summarizing the coverage for this file
@@ -665,8 +744,12 @@ mod tests {
         let uncovered_lines = json.get_uncovered_lines(ignore_filename_regex);
 
         // Then make sure the file / line data matches the `llvm-cov report` output:
-        let expected: UncoveredLines =
-            vec![("src/lib.rs".to_owned(), vec![7, 8, 9])].into_iter().collect();
+        let expected: UncoveredLines = vec![("src/lib.rs".to_owned(), UncoveredFile {
+            whole_file_missed: vec![7, 8, 9],
+            per_function_missed: vec![],
+        })]
+        .into_iter()
+        .collect();
         assert_eq!(uncovered_lines, expected);
     }
 
@@ -705,12 +788,18 @@ mod tests {
         let uncovered_lines = json.get_uncovered_lines(ignore_filename_regex);
 
         // Then make sure the file / line data matches the `llvm-cov report` output:
-        let expected: UncoveredLines =
-            vec![("src/lib.rs".to_owned(), vec![15, 17])].into_iter().collect();
+        let expected: UncoveredLines = vec![("src/lib.rs".to_owned(), UncoveredFile {
+            whole_file_missed: vec![15, 17],
+            per_function_missed: vec![],
+        })]
+        .into_iter()
+        .collect();
         // This was just '11', i.e. there were two problems:
         // 1) line 11 has a serde macro which expands to multiple functions; some of those were
         //    covered, which should be presented as a "covered" 11th line.
         // 2) only the last function with missing lines were reported, so 15 and 17 was missing.
+        // The dead instances at line 11 share an InstantiationGroup with the live RelationDict
+        // (same line and column), whose coverage of the line suppresses them.
         assert_eq!(uncovered_lines, expected);
     }
 }
