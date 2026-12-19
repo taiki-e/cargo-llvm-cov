@@ -42,9 +42,9 @@ dependencies = [
 
 [[package]]
 name = "build-context"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "921b655e69c980e8d5b4ced3e430d3e4c0ccb4f8e22726141c01c6904a862491"
+checksum = "14359af876f8121b3f574be32e63f2826f493bb023ef10c35775984a760d2b60"
 
 [[package]]
 name = "camino"
