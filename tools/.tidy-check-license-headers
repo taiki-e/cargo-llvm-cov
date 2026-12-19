@@ -1,1 +1,0 @@
-git ls-files | grep -Ev '^tests/fixtures/'

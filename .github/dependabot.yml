@@ -24,3 +24,12 @@ updates:
     commit-message:
       prefix: 'ci'
     labels: []
+  - package-ecosystem: docker
+    directory: /tools/.tidy
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: 'tools'
+    labels: []

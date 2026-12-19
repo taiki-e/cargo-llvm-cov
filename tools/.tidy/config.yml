@@ -1,0 +1,2 @@
+check-license-headers:
+  ignore: ['tests/fixtures']

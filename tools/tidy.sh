@@ -3,13 +3,14 @@
 set -CeEuo pipefail
 IFS=$'\n\t'
 trap -- 'printf >&2 "%s\n" "${0##*/}: trapped SIGINT"; exit 1' SIGINT
-cd -- "$(dirname -- "$0")"/..
 
 # USAGE:
+#    ./tools/tidy.sh
 #    GITHUB_TOKEN=$(gh auth token) ./tools/tidy.sh
 #
 # Note: This script requires the following tools:
-# - docker or podman (or compatible CLI specified by TIDY_DOCKER_PATH. when both available and TIDY_DOCKER_PATH is not set, docker is preferred)
+# - docker or podman (or compatible CLI specified by TIDY_DOCKER_PATH.
+#   when both available and TIDY_DOCKER_PATH is not set, docker is preferred)
 #
 # This script is shared by projects under github.com/taiki-e, so there may also
 # be checks for files not included in this repository, but they will be skipped
@@ -33,11 +34,25 @@ EOF
   exit 1
 fi
 
+# Resolve paths relative to the caller before changing directories.
+for var in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_SHALLOW_FILE GIT_GRAFT_FILE TMPDIR; do
+  if [[ -n "${!var:-}" ]] && [[ "${!var}" != /* ]]; then
+    export "${var}=${PWD}/${!var}"
+  fi
+done
+unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+CDPATH='' cd -P -- "$(dirname -- "$0")"/..
+
 image='ghcr.io/taiki-e/tidy'
 if [[ -n "${TIDY_DEV:-}" ]]; then
   image+=':latest'
 else
-  image+='@sha256:fda9c3e6c06946d9a7c1068b302616839685f374ca6e5494123ed940da88b242'
+  IFS= LC_ALL=C read -r tag <./tools/.tidy/Dockerfile
+  if { [[ "${tag}" == "FROM ${image}:"* ]] || [[ "${tag}" == "FROM ${image}@sha256:"* ]]; } && [[ "${tag#FROM }" =~ [\ \r\t\v\f\\] ]]; then
+    image="${tag#FROM }"
+  else
+    bail "unexpected version dockerfile"
+  fi
 fi
 user="$(id -u):$(id -g)"
 workdir="${PWD}"
@@ -97,47 +112,155 @@ else
   common_args+=(--user "${user}")
 fi
 
-# Map ignored files (e.g., .env) to dummy files.
-while IFS= read -r path; do
-  if [[ -d "${path}" ]]; then
-    common_args+=(
-      --mount "type=bind,source=${tmp}/dummy-dir,target=${workdir}/${path},readonly"
-    )
-  else
-    common_args+=(
-      --mount "type=bind,source=${tmp}/dummy,target=${workdir}/${path},readonly"
-    )
+bind_mount() {
+  local source="$1" target="$2"
+  case "${source}${target}" in
+    *[,\"$'\r\n']*) printf -- '--mount=type=bind,"source=%s","target=%s"%s' "${source//\"/\"\"}" "${target//\"/\"\"}" "${3:+,${3}}" ;;
+    *) printf -- '--mount=type=bind,source=%s,target=%s%s' "${source}" "${target}" "${3:+,${3}}" ;;
+  esac
+}
+
+# Keep a consistent view of the caller's index. Even git diff can refresh
+# stat data when a formatter rewrites a file without changing its contents.
+index=$(git rev-parse --git-path index)
+if [[ -f "${index}" ]]; then
+  cp -p -- "${index}" "${tmp}/index-copy"
+  export GIT_INDEX_FILE="${tmp}/index-copy"
+fi
+
+# A submodule's Git directory can be anywhere in the outer checkout.
+# Keep only the outermost mount when a Git directory is already hidden.
+masks=()
+git_dirs=()
+collect_files() {
+  local root="$1" entry path parent var last_submodule=''
+  local submodules=()
+  (
+    if [[ "${root}" != "${workdir}" ]]; then
+      while IFS= read -r var; do
+        unset "${var}"
+      done < <(git rev-parse --local-env-vars)
+    fi
+    CDPATH='' cd -P -- "${root}"
+    if [[ "$(git rev-parse --show-toplevel)" != "${root}" ]]; then
+      bail "expected a Git worktree rooted at ${root}" >&2
+    fi
+    git rev-parse --absolute-git-dir >|"${tmp}/git-dir"
+    git rev-parse --path-format=absolute --git-common-dir >|"${tmp}/common"
+    git --no-optional-locks status --porcelain=v1 --ignored --ignore-submodules=all --untracked-files=normal --no-renames -z >|"${tmp}/status"
+    git ls-files --stage -z >|"${tmp}/index"
+  )
+  if [[ -e "${root}/.git" ]] && [[ ! -L "${root}/.git" ]]; then
+    masks+=("${root}/.git")
   fi
-done < <(git status --porcelain --ignored | grep -E '^!!' | cut -d' ' -f2)
+  git_dirs+=("$(<"${tmp}/git-dir")" "$(<"${tmp}/common")")
+  while IFS= LC_ALL=C read -r -d '' entry; do
+    [[ "${entry}" == '!! '* ]] || continue
+    path=${entry#'!! '}
+    masks+=("${root}/${path%/}")
+  done <"${tmp}/status"
+  while IFS= LC_ALL=C read -r -d '' entry; do
+    [[ "${root}" == "${workdir}" ]] || [[ "${entry}" == '160000 '* ]] || continue
+    path=${entry#*$'\t'}
+    # A directory replaced by a symlink must not redirect a formatter.
+    parent="${path}"
+    while [[ "${parent}" == */* ]]; do
+      parent=${parent%/*}
+      [[ ! -L "${root}/${parent}" ]] || continue 2
+    done
+    if [[ "${entry}" == '160000 '* ]]; then
+      # Unmerged submodules can have multiple index entries.
+      [[ "${path}" != "${last_submodule}" ]] || continue
+      last_submodule="${path}"
+      if [[ ! -L "${root}/${path}" ]] && [[ -e "${root}/${path}/.git" ]]; then
+        submodules+=("${root}/${path}")
+      fi
+      continue
+    fi
+    [[ -f "${path}" ]] || [[ -L "${path}" ]] || continue
+    if [[ "${path}" == *$'\n'* ]]; then
+      bail 'tidy does not support newlines in file names' >&2
+    fi
+    printf '%s\0' "${path}"
+  done <"${tmp}/index"
+  # Reuse the scratch files only after we have read all entries.
+  for path in ${submodules[@]+"${submodules[@]}"}; do
+    collect_files "${path}"
+  done
+}
+collect_files "${workdir}" >"${tmp}/files"
+for path in "${git_dirs[@]}" "${tmp}"; do
+  [[ "${path}" == "${workdir}/"* ]] || continue
+  for i in "${!masks[@]}"; do
+    [[ "${path}/" != "${masks[i]}/"* ]] || continue 2
+    if [[ "${masks[i]}" == "${path}/"* ]]; then
+      unset 'masks[i]'
+    fi
+  done
+  masks+=("${path}")
+done
+# Hide Git metadata and ignored files (e.g., .env) with empty mounts.
+for path in ${masks[@]+"${masks[@]}"}; do
+  source="${tmp}/dummy"
+  if [[ -d "${path}" ]]; then
+    source="${tmp}/dummy-dir"
+  fi
+  common_args+=("$(bind_mount "${source}" "${path}" ro)")
+done
+common_args+=("$(bind_mount "${tmp}/files" /.tidy-files ro)")
+
+# Compare only the paths requested by the formatters, using the host index.
+check_diff() {
+  local args=(--exit-code)
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    args+=(--color=always)
+  elif [[ -z "${CI:-}" ]]; then
+    args+=(--name-only)
+  fi
+  if ! xargs -0 git --no-optional-locks --no-pager --literal-pathspecs -c core.fsmonitor=false -c diff.autoRefreshIndex=true \
+    diff --no-ext-diff --no-textconv "${args[@]}" -- <"${tmp}/diff"; then
+    if [[ -z "${GITHUB_ACTIONS:-}" ]] && [[ -z "${CI:-}" ]]; then
+      printf >&2 'warning: please commit changes made by the formatter/generator to the files above\n'
+    fi
+    return 1
+  fi
+}
 
 docker_run() {
-  local script="$1"
+  local script="$1" code2=0
   shift
-  "${docker}" "${common_args[@]}" "$@" "${image}" /checks/"${script}"
-  code2="$?"
+  printf '' >|"${tmp}/diff"
+  "${docker}" "${common_args[@]}" "$@" "${image}" /checks/"${script}" || code2="$?"
+  # Even when no shell files match, offline.sh always calls check_diff.
+  if [[ "${script}" == offline.sh ]] && [[ ${code2} -eq 0 ]] && [[ ! -s "${tmp}/diff" ]]; then
+    bail 'the tidy image did not request a diff check; update the image in tools/.tidy/Dockerfile'
+  fi
+  if [[ -s "${tmp}/diff" ]] && ! check_diff && [[ ${code2} -eq 0 ]]; then
+    code2=1
+  fi
   if [[ ${code} -eq 0 ]] && [[ ${code2} -ne 0 ]]; then
     code="${code2}"
   fi
 }
 
-set +e
 docker_run offline.sh \
-  --mount "type=bind,source=${workdir},target=${workdir}" --workdir "${workdir}" \
-  --mount "type=bind,source=${workdir}/.git,target=${workdir}/.git,readonly" \
-  --mount "type=bind,source=${tmp}/tmp,target=/tmp/tidy" \
-  --mount "type=bind,source=${tmp}/pwsh-cache,target=/.cache/powershell" \
-  --mount "type=bind,source=${tmp}/pwsh-local,target=/.local/share/powershell" \
+  "$(bind_mount "${workdir}" "${workdir}")" --workdir "${workdir}" \
+  "$(bind_mount "${tmp}/diff" /.tidy-diff)" \
+  "$(bind_mount "${tmp}/tmp" /tmp/tidy)" \
+  "$(bind_mount "${tmp}/pwsh-cache" /.cache/powershell)" \
+  "$(bind_mount "${tmp}/pwsh-local" /.local/share/powershell)" \
   --network=none
 # Some good audits requires access to GitHub API.
 docker_run zizmor.sh \
-  --mount "type=bind,source=${workdir},target=${workdir},readonly" --workdir "${workdir}" \
-  --mount "type=bind,source=${tmp}/zizmor-cache,target=/.cache/zizmor" \
+  "$(bind_mount "${workdir}" "${workdir}" ro)" --workdir "${workdir}" \
+  "$(bind_mount "${tmp}/zizmor-cache" /.cache/zizmor)" \
   --env GH_TOKEN --env GITHUB_TOKEN --env ZIZMOR_GITHUB_TOKEN
 # We use remote dictionary.
 docker_run cspell.sh \
-  --mount "type=bind,source=${workdir},target=${workdir},readonly" --workdir "${workdir}" \
-  --mount "type=bind,source=${workdir}/.github/.cspell/project-dictionary.txt,target=${workdir}/.github/.cspell/project-dictionary.txt" \
-  --mount "type=bind,source=${workdir}/.github/.cspell/rust-dependencies.txt,target=${workdir}/.github/.cspell/rust-dependencies.txt" \
-  --mount "type=bind,source=${tmp}/tmp,target=/tmp/tidy"
+  "$(bind_mount "${workdir}" "${workdir}" ro)" --workdir "${workdir}" \
+  "$(bind_mount "${workdir}/.github/.cspell/project-dictionary.txt" "${workdir}/.github/.cspell/project-dictionary.txt")" \
+  "$(bind_mount "${workdir}/.github/.cspell/rust-dependencies.txt" "${workdir}/.github/.cspell/rust-dependencies.txt")" \
+  "$(bind_mount "${tmp}/diff" /.tidy-diff)" \
+  "$(bind_mount "${tmp}/tmp" /tmp/tidy)"
 
 exit "${code}"
