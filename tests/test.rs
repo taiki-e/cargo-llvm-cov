@@ -326,14 +326,17 @@ fn report_use_llvm_cov_argfile() {
     }
     let workspace = test_project("bin_crate");
     let root = workspace.path();
-    cargo_llvm_cov_in("run", root).args(["--no-report", "--", "1"]).assert_success();
+    let target = build_context::TARGET;
+    cargo_llvm_cov_in("run", root)
+        .args(["--target", target, "--no-report", "--", "1"])
+        .assert_success();
 
-    let target_dir = root.join("target/llvm-cov-target");
+    let target_dir = root.join("target/llvm-cov-target").join(target);
     let bin = target_dir.join("debug/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
     let object = root.join("covered binary caf\u{e9}");
     fs::copy(bin, &object).unwrap();
 
-    let args = ["--json", "--summary-only", "--fail-under-lines=0", "--object"];
+    let args = ["--target", target, "--json", "--summary-only", "--fail-under-lines=0", "--object"];
     let expected = cargo_llvm_cov_in("report", root).args(args).arg(&object).assert_success();
     expected.stdout_contains("\"totals\"");
 
