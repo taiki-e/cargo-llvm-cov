@@ -317,6 +317,35 @@ fn report_forwards_llvm_warnings() {
     assert!(!lcov.contains("warning:"));
 }
 
+// --use-llvm-cov-argfile should give the same report as inline -object arguments.
+#[test]
+fn report_use_llvm_cov_argfile() {
+    if build_context::HOST == "aarch64-pc-windows-msvc" {
+        // coverage is not supported yet on this host.
+        return;
+    }
+    let workspace = test_project("bin_crate");
+    let root = workspace.path();
+    cargo_llvm_cov_in("run", root).args(["--no-report", "--", "1"]).assert_success();
+
+    let target_dir = root.join("target/llvm-cov-target");
+    let bin = target_dir.join("debug/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
+    let object = root.join("covered binary caf\u{e9}");
+    fs::copy(bin, &object).unwrap();
+
+    let args = ["--json", "--summary-only", "--fail-under-lines=0", "--object"];
+    let expected = cargo_llvm_cov_in("report", root).args(args).arg(&object).assert_success();
+    expected.stdout_contains("\"totals\"");
+
+    cargo_llvm_cov_in("report", root)
+        .args(["--verbose", "--use-llvm-cov-argfile"])
+        .args(args)
+        .arg(&object)
+        .assert_success()
+        .stderr_contains("llvm-cov-objects-")
+        .stdout_eq(&expected.stdout);
+}
+
 // `--coverage-watermark` only changes the colors in the html report, so there is nothing stable
 // to snapshot. Just check that the html report is still generated when the flag is passed.
 #[test]
@@ -1010,6 +1039,10 @@ fn invalid_arg() {
             }
         } else {
             cargo_llvm_cov(subcommand)
+                .arg("--use-llvm-cov-argfile")
+                .assert_failure()
+                .stderr_contains("--use-llvm-cov-argfile is specific to");
+            cargo_llvm_cov(subcommand)
                 .args(["--html", "--coverage-watermark=70,40"])
                 .assert_failure()
                 .stderr_contains("--coverage-watermark is specific to");
@@ -1061,6 +1094,9 @@ fn help() {
         let expected_pat = &format!("cargo llvm-cov {subcommand}");
         short.stdout_contains(expected_pat);
         long.stdout_contains(expected_pat);
+        if matches!(subcommand, "" | "test" | "run" | "report") {
+            long.stdout_contains("--use-llvm-cov-argfile");
+        }
         assert_eq!(short.stdout, long.stdout);
     }
 }
