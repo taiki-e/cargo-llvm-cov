@@ -324,6 +324,8 @@ pub(crate) struct ReportOptions {
     pub(crate) ignore_filename_regex: Option<String>,
     /// Add an object file (binary) to the coverage report.
     pub(crate) object: Vec<Utf8PathBuf>,
+    /// Pass object-file arguments to llvm-cov through an argument file.
+    pub(crate) use_llvm_cov_argfile: bool,
     // For debugging (unstable)
     pub(crate) no_default_ignore_filename_regex: bool,
     /// Show instantiations in report
@@ -418,6 +420,7 @@ impl ReportOptions {
                 failure_mode,
                 ignore_filename_regex,
                 object: _,
+                use_llvm_cov_argfile,
                 no_default_ignore_filename_regex,
                 show_instantiations,
                 include_examples,
@@ -446,6 +449,7 @@ impl ReportOptions {
                 ("--output-dir", output_dir.is_some()),
                 ("--failure-mode", failure_mode.is_some()),
                 ("--ignore-filename-regex", ignore_filename_regex.is_some()),
+                ("--use-llvm-cov-argfile", *use_llvm_cov_argfile),
                 ("--no-default-ignore-filename-regex", *no_default_ignore_filename_regex),
                 ("--show-instantiations", *show_instantiations),
                 ("--include-examples", *include_examples),
@@ -1170,6 +1174,7 @@ impl Args {
                 Long("failure-mode") => parse_opt!(report.failure_mode),
                 Long("ignore-filename-regex") => parse_opt!(report.ignore_filename_regex),
                 Long("object") => parse_opt!(report.object),
+                Long("use-llvm-cov-argfile") => parse_flag!(report.use_llvm_cov_argfile),
                 Long(
                     flag @ ("no-default-ignore-filename-regex"
                     | "disable-default-ignore-filename-regex"),

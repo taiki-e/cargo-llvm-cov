@@ -19,11 +19,12 @@ use cargo_llvm_cov::json::{CodeCovJsonExport, CoverageKind, LlvmCovJsonExport};
 use regex::Regex;
 use serde_derive::Deserialize;
 use tar::Archive;
+use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
 use crate::{
     cargo::Workspace,
-    cli::ReportOptions,
+    cli::{ReportOptions, escape},
     context::Context,
     demangler, env, fs,
     metadata::Metadata,
@@ -50,10 +51,21 @@ pub(crate) fn generate(cx: &Context<'_>) -> Result<()> {
     merge_profraw(cx).context("failed to merge profile data")?;
 
     let object_files = object_files(cx).context("failed to collect object files")?;
-    let ignore_filename_regex = ignore_filename_regex(cx, &object_files)?;
+    let argfile;
+    let object_args = if cx.args.report.use_llvm_cov_argfile {
+        // The report and any JSON exports share this file.
+        argfile = llvm_cov_argfile(cx.ws.target_dir.as_std_path(), &object_files)?;
+        let mut arg = OsString::from("@");
+        arg.push(argfile.path());
+        vec![arg]
+    } else {
+        object_files.into_iter().flat_map(|f| [OsString::from("-object"), f]).collect()
+    };
+
+    let ignore_filename_regex = ignore_filename_regex(cx, &object_args)?;
     let format = ReportFormat::from_args(&cx.args.report);
     format
-        .generate_report(cx, &object_files, ignore_filename_regex.as_deref())
+        .generate_report(cx, &object_args, ignore_filename_regex.as_deref())
         .context("failed to generate report")?;
 
     if cx.args.report.fail_under_functions.is_some()
@@ -67,7 +79,7 @@ pub(crate) fn generate(cx: &Context<'_>) -> Result<()> {
     {
         let format = ReportFormat::Json;
         let json = format
-            .get_json(cx, &object_files, ignore_filename_regex.as_ref())
+            .get_json(cx, &object_args, ignore_filename_regex.as_ref())
             .context("failed to get json")?;
 
         if let Some(fail_under_functions) = cx.args.report.fail_under_functions {
@@ -787,7 +799,7 @@ impl ReportFormat {
     fn generate_report(
         self,
         cx: &Context<'_>,
-        object_files: &[OsString],
+        object_args: &[OsString],
         ignore_filename_regex: Option<&str>,
     ) -> Result<()> {
         let mut cmd = cx.process(&cx.llvm_cov);
@@ -795,7 +807,7 @@ impl ReportFormat {
         cmd.args(self.llvm_cov_args());
         cmd.args(self.use_color(cx));
         cmd.arg(format!("-instr-profile={}", cx.ws.profdata_file));
-        cmd.args(object_files.iter().flat_map(|f| [OsStr::new("-object"), f]));
+        cmd.args(object_args);
         if let Some(ignore_filename_regex) = ignore_filename_regex {
             cmd.arg("-ignore-filename-regex");
             cmd.arg(ignore_filename_regex);
@@ -951,7 +963,7 @@ impl ReportFormat {
     fn get_json(
         self,
         cx: &Context<'_>,
-        object_files: &[OsString],
+        object_args: &[OsString],
         ignore_filename_regex: Option<&String>,
     ) -> Result<LlvmCovJsonExport> {
         if let Self::Json = self {
@@ -962,7 +974,7 @@ impl ReportFormat {
         let mut cmd = cx.process(&cx.llvm_cov);
         cmd.args(self.llvm_cov_args());
         cmd.arg(format!("-instr-profile={}", cx.ws.profdata_file));
-        cmd.args(object_files.iter().flat_map(|f| [OsStr::new("-object"), f]));
+        cmd.args(object_args);
         if let Some(ignore_filename_regex) = ignore_filename_regex {
             cmd.arg("-ignore-filename-regex");
             cmd.arg(ignore_filename_regex);
@@ -977,7 +989,37 @@ impl ReportFormat {
     }
 }
 
-fn ignore_filename_regex(cx: &Context<'_>, object_files: &[OsString]) -> Result<Option<String>> {
+fn llvm_cov_argfile(target_dir: &Path, object_files: &[OsString]) -> Result<NamedTempFile> {
+    let mut contents = Vec::new();
+    // LLVM uses Windows quoting on Windows and GNU quoting elsewhere.
+    for object in object_files {
+        if cfg!(windows) {
+            writeln!(contents, "-object {}", escape::cmd(os_str_to_str(object)?.into()))?;
+            continue;
+        }
+
+        // Unix paths need not be UTF-8.
+        contents.extend_from_slice(b"-object \"");
+        for &byte in object.as_encoded_bytes() {
+            if matches!(byte, b'\\' | b'"') {
+                contents.push(b'\\');
+            }
+            contents.push(byte);
+        }
+        contents.extend_from_slice(b"\"\n");
+    }
+
+    let mut file = tempfile::Builder::new()
+        .prefix("llvm-cov-objects-")
+        .suffix(".rsp")
+        .tempfile_in(target_dir)
+        .with_context(|| format!("failed to create argument file in `{}`", target_dir.display()))?;
+    file.write_all(&contents)
+        .with_context(|| format!("failed to write to file `{}`", file.path().display()))?;
+    Ok(file)
+}
+
+fn ignore_filename_regex(cx: &Context<'_>, object_args: &[OsString]) -> Result<Option<String>> {
     // On Windows, we should escape the separator.
     const SEPARATOR: &str = if cfg!(windows) { "\\\\" } else { "/" };
 
@@ -1072,7 +1114,7 @@ fn ignore_filename_regex(cx: &Context<'_>, object_files: &[OsString]) -> Result<
             }
         } else {
             let format = ReportFormat::Json;
-            let json = format.get_json(cx, object_files, None).context("failed to get json")?;
+            let json = format.get_json(cx, object_args, None).context("failed to get json")?;
             let crates_io_re = Regex::new(&format!(
                 "{SEPARATOR}registry{SEPARATOR}src{SEPARATOR}index\\.crates\\.io-[0-9a-f]+{SEPARATOR}[0-9A-Za-z-_]+-[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z\\.-]+)?(\\+[0-9A-Za-z\\.-]+)?{SEPARATOR}"
             ))?;
@@ -1170,9 +1212,50 @@ fn resolve_excluded_paths(cx: &Context<'_>) -> Vec<Utf8PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{ffi::OsString, path::Path};
 
     use cargo_llvm_cov::json::UncoveredLines;
+    use fs_err as fs;
+
+    // Preserve spaces, embedded quotes, and trailing backslashes.
+    #[test]
+    fn llvm_cov_argfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = [r"C:\test file".into(), r#"a\"b"#.into(), r"the end\".into()];
+        let file = super::llvm_cov_argfile(dir.path(), &objects).unwrap();
+
+        let contents = fs::read_to_string(file.path()).unwrap();
+        let first =
+            if cfg!(windows) { r#"-object "C:\test file""# } else { r#"-object "C:\\test file""# };
+        assert_eq!(contents.lines().collect::<Vec<_>>(), [
+            first,
+            r#"-object "a\\\"b""#,
+            r#"-object "the end\\""#,
+        ]);
+    }
+
+    // LLVM expects UTF-8, not unpaired surrogates.
+    #[cfg(windows)]
+    #[test]
+    fn llvm_cov_argfile_invalid_unicode() {
+        use std::os::windows::ffi::OsStringExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = OsString::from_wide(&[0xD800]);
+        assert!(super::llvm_cov_argfile(dir.path(), &[path]).is_err());
+    }
+
+    // Preserve non-UTF-8 bytes in Unix paths.
+    #[cfg(unix)]
+    #[test]
+    fn llvm_cov_argfile_non_utf8() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = OsString::from_vec(b"coverage\xFF".to_vec());
+        let file = super::llvm_cov_argfile(dir.path(), &[path]).unwrap();
+        assert_eq!(fs::read(file.path()).unwrap(), b"-object \"coverage\xFF\"\n");
+    }
 
     #[test]
     fn show_missing_lines() {
