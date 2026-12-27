@@ -333,17 +333,29 @@ fn report_use_llvm_cov_argfile() {
 
     let target_dir = root.join("target/llvm-cov-target").join(target);
     let bin = target_dir.join("debug/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
-    let object = root.join("covered binary caf\u{e9}");
-    fs::copy(bin, &object).unwrap();
+    // Keep cmd.exe metacharacters literal in both quoted and unquoted paths.
+    let quoted = "covered binary caf\u{e9}^%PATH%!TEMP!";
+    let unquoted = "covered^%PATH%!TEMP!";
+    fs::copy(&bin, root.join(quoted)).unwrap();
+    fs::copy(bin, root.join(unquoted)).unwrap();
 
-    let args = ["--target", target, "--json", "--summary-only", "--fail-under-lines=0", "--object"];
-    let expected = cargo_llvm_cov_in("report", root).args(args).arg(&object).assert_success();
+    let args = [
+        "--target",
+        target,
+        "--json",
+        "--summary-only",
+        "--fail-under-lines=0",
+        "--object",
+        quoted,
+        "--object",
+        unquoted,
+    ];
+    let expected = cargo_llvm_cov_in("report", root).args(args).assert_success();
     expected.stdout_contains("\"totals\"");
 
     cargo_llvm_cov_in("report", root)
         .args(["--verbose", "--use-llvm-cov-argfile"])
         .args(args)
-        .arg(&object)
         .assert_success()
         .stderr_contains("llvm-cov-objects-")
         .stdout_eq(&expected.stdout);
