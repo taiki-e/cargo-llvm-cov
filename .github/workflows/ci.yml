@@ -133,7 +133,7 @@ jobs:
       - name: Test show-env --sh on bash
         run: |
           bash --version
-          if [[ "$(uname -s)" == 'Darwin' ]]; then
+          if [[ "${RUNNER_OS}" == macOS ]]; then
             # macOS's /bin/bash is too old.
             cargo llvm-cov show-env --sh > env.sh
             # shellcheck disable=SC1091
