@@ -455,6 +455,10 @@ fn archive_nextest(cx: &Context<'_>) -> Result<()> {
 }
 
 fn run_nextest(cx: &Context<'_>) -> Result<()> {
+    if cx.args.subcommand.read_nextest_archive() {
+        // nextest requires the destination passed to --extract-to to exist.
+        fs::create_dir_all(&cx.ws.target_dir)?;
+    }
     let mut cargo = cx.cargo();
 
     set_env(cx, &mut cargo, IsNextest(true))?;
