@@ -256,6 +256,50 @@ fn nextest_archive_host_and_target() {
 }
 
 #[test]
+fn nextest_archive_partitions() {
+    if skip_nextest() {
+        return;
+    }
+    let report = test_project("real1");
+    let archive = report.path().join("tests.tar.zst");
+    {
+        let build = test_project("real1");
+        cargo_llvm_cov_in("nextest-archive", build.path())
+            .args(["--remap-path-prefix", "--archive-file"])
+            .arg(&archive)
+            .assert_success();
+    }
+
+    let target = report.path().join("target/llvm-cov-target");
+    fs::create_dir_all(&target).unwrap();
+    for shard in 1..=2 {
+        let worker = test_project("real1");
+        cargo_llvm_cov_in("nextest", worker.path())
+            .args(["--no-report", "--archive-file"])
+            .arg(&archive)
+            .arg("--workspace-remap")
+            .arg(worker.path())
+            .args(["--partition", &format!("slice:{shard}/2"), "--retries=0"])
+            .env("LLVM_PROFILE_FILE_NAME", format!("shard-{shard}-%p-%m.profraw"))
+            .assert_success();
+        for entry in fs::read_dir(worker.path().join("target/llvm-cov-target")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|ext| ext == "profraw") {
+                fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    let decoder =
+        ruzstd::decoding::StreamingDecoder::new(fs::File::open(&archive).unwrap()).unwrap();
+    tar::Archive::new(decoder).unpack(&target).unwrap();
+    cargo_llvm_cov_in("report", report.path())
+        .args(["--text", "--remap-path-prefix", "--nextest-archive-file"])
+        .arg(&archive)
+        .assert_success()
+        .stdout_contains("4|pub fn func(x: u32)");
+}
+
+#[test]
 fn dep_coverage() {
     let workspace_root = test_project("dep_coverage");
     let package_dir = regex::Regex::new(r"[/\\](regex(?:-syntax)?)-[0-9]").unwrap();
