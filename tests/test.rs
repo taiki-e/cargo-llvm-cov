@@ -333,7 +333,7 @@ fn report_use_llvm_cov_argfile() {
 
     let target_dir = root.join("target/llvm-cov-target").join(target);
     let bin = target_dir.join("debug/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
-    // Keep cmd.exe metacharacters literal in both quoted and unquoted paths.
+    // Keep ^, %, and ! literal in both quoted and unquoted paths.
     let quoted = "covered binary caf\u{e9}^%PATH%!TEMP!";
     let unquoted = "covered^%PATH%!TEMP!";
     fs::copy(&bin, root.join(quoted)).unwrap();
