@@ -528,17 +528,22 @@ fn issue520() {
     let output_path = fixtures_dir().join("coverage-reports").join(model).join("report.txt");
     fs::create_dir_all(output_path.parent().unwrap()).unwrap();
     let expected = &fs::read_to_string(&output_path).unwrap_or_default();
-    cargo_llvm_cov("")
-        .args(["--color", "never", "--output-path"])
+    let mut cmd = cargo_llvm_cov("");
+    cmd.args(["--color", "never", "--output-path"])
         .arg(&output_path)
         .arg("--remap-path-prefix")
         .current_dir(workspace_root.path())
-        .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
-        .assert_success();
+        .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true");
+
+    if build_context::TARGET == build_context::HOST {
+        cmd.env_remove("CARGO_BUILD_TARGET");
+    }
+    cmd.assert_success();
 
     if build_context::TARGET != build_context::HOST {
         return;
     }
+
     let target_dir = workspace_root.path().join("target/llvm-cov-target");
     let mut build_script_out = None;
     let mut extra_binary = None;
@@ -590,6 +595,7 @@ fn issue520() {
             .arg("--remap-path-prefix")
             .env("RUSTFLAGS", "--cfg second_build")
             .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
+            .env_remove("CARGO_BUILD_TARGET")
             .current_dir(workspace_root.path())
             .assert_success()
             .stderr_not_contains("out-aabb.exe")
