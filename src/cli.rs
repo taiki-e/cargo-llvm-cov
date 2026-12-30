@@ -72,7 +72,7 @@ pub(crate) struct Args {
 
     /// Use --remap-path-prefix for workspace root
     ///
-    /// Note that this does not fully compatible with doctest.
+    /// Remapping doctest paths requires Rust 1.90+.
     pub(crate) remap_path_prefix: bool,
 
     /// Show coverage of the specified dependency instead of the crates in the current workspace.

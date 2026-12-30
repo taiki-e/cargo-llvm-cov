@@ -291,7 +291,7 @@ OPTIONS:
         --remap-path-prefix
             Use --remap-path-prefix for workspace root
 
-            Note that this does not fully compatible with doctest.
+            Remapping doctest paths requires Rust 1.90+.
 
         --continuous-mode
             Write coverage counters continuously
