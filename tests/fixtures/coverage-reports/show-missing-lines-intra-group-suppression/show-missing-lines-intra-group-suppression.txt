@@ -1,0 +1,40 @@
+    1|       |// https://github.com/taiki-e/cargo-llvm-cov/issues/404
+    2|       |
+    3|      2|pub fn describe<T: Default + PartialEq>(value: T) -> &'static str {
+    4|      2|    if value == T::default() {
+    5|      1|        return "default";
+    6|      1|    }
+    7|      1|    "other"
+    8|      2|}
+  ------------------
+  | Unexecuted instantiation: show_missing_lines_intra_group_suppression::describe::<u8>
+  ------------------
+  | show_missing_lines_intra_group_suppression::describe::<i32>:
+  |    3|      2|pub fn describe<T: Default + PartialEq>(value: T) -> &'static str {
+  |    4|      2|    if value == T::default() {
+  |    5|      1|        return "default";
+  |    6|      1|    }
+  |    7|      1|    "other"
+  |    8|      2|}
+  ------------------
+    9|       |
+   10|      0|pub fn unused() -> u32 {
+   11|      0|    let x = 1;
+   12|      0|    x + 1
+   13|      0|}
+   14|       |
+   15|       |#[cfg(test)]
+   16|       |mod tests {
+   17|       |    #[test]
+   18|      1|    fn executed() {
+   19|      1|        assert_eq!(super::describe(0_i32), "default");
+   20|      1|        assert_eq!(super::describe(1_i32), "other");
+   21|      1|    }
+   22|       |
+   23|       |    // Instantiates describe::<u8> without executing it.
+   24|       |    #[test]
+   25|       |    #[ignore]
+   26|      0|    fn ignored() {
+   27|      0|        assert_eq!(super::describe(0_u8), "default");
+   28|      0|    }
+   29|       |}
