@@ -381,6 +381,15 @@ impl ReportOptions {
                 specific_flag("--no-report", subcommand, &["test", "run", "nextest", ""])?;
             }
         }
+        if self.use_llvm_cov_argfile {
+            let flag = "--use-llvm-cov-argfile";
+            if subcommands_without_report {
+                specific_flag(flag, subcommand, &["report", "test", "run", "nextest", ""])?;
+            }
+            if self.no_report {
+                conflicts(flag, "--no-report")?;
+            }
+        }
         if let Some(watermark) = &self.coverage_watermark {
             let flag = "--coverage-watermark";
             if subcommands_without_report {
@@ -420,7 +429,7 @@ impl ReportOptions {
                 failure_mode,
                 ignore_filename_regex,
                 object: _,
-                use_llvm_cov_argfile,
+                use_llvm_cov_argfile: _,
                 no_default_ignore_filename_regex,
                 show_instantiations,
                 include_examples,
@@ -449,7 +458,6 @@ impl ReportOptions {
                 ("--output-dir", output_dir.is_some()),
                 ("--failure-mode", failure_mode.is_some()),
                 ("--ignore-filename-regex", ignore_filename_regex.is_some()),
-                ("--use-llvm-cov-argfile", *use_llvm_cov_argfile),
                 ("--no-default-ignore-filename-regex", *no_default_ignore_filename_regex),
                 ("--show-instantiations", *show_instantiations),
                 ("--include-examples", *include_examples),

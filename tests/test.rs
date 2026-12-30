@@ -1095,6 +1095,12 @@ fn invalid_arg() {
                 );
             if subcommand != "report" {
                 cargo_llvm_cov(subcommand)
+                    .args(["--use-llvm-cov-argfile", "--no-report"])
+                    .assert_failure()
+                    .stderr_contains(
+                        "error: --use-llvm-cov-argfile may not be used together with --no-report",
+                    );
+                cargo_llvm_cov(subcommand)
                     .args(["--html", "--coverage-watermark=70,40", "--no-report"])
                     .assert_failure()
                     .stderr_contains(
@@ -1105,7 +1111,7 @@ fn invalid_arg() {
             cargo_llvm_cov(subcommand)
                 .arg("--use-llvm-cov-argfile")
                 .assert_failure()
-                .stderr_contains("--use-llvm-cov-argfile is specific to");
+                .stderr_contains("error: --use-llvm-cov-argfile is specific to");
             cargo_llvm_cov(subcommand)
                 .args(["--html", "--coverage-watermark=70,40"])
                 .assert_failure()
