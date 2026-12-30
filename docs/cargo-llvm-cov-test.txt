@@ -92,6 +92,9 @@ OPTIONS:
         --ignore-filename-regex <PATTERN>
             Skip source code files with file paths that match the given regular expression
 
+        --use-llvm-cov-argfile
+            Pass object-file arguments to llvm-cov through an argument file
+
         --show-instantiations
             Show instantiations in report
 

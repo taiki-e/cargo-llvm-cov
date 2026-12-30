@@ -324,6 +324,8 @@ pub(crate) struct ReportOptions {
     pub(crate) ignore_filename_regex: Option<String>,
     /// Add an object file (binary) to the coverage report.
     pub(crate) object: Vec<Utf8PathBuf>,
+    /// Pass object-file arguments to llvm-cov through an argument file.
+    pub(crate) use_llvm_cov_argfile: bool,
     // For debugging (unstable)
     pub(crate) no_default_ignore_filename_regex: bool,
     /// Show instantiations in report
@@ -379,6 +381,15 @@ impl ReportOptions {
                 specific_flag("--no-report", subcommand, &["test", "run", "nextest", ""])?;
             }
         }
+        if self.use_llvm_cov_argfile {
+            let flag = "--use-llvm-cov-argfile";
+            if subcommands_without_report {
+                specific_flag(flag, subcommand, &["report", "test", "run", "nextest", ""])?;
+            }
+            if self.no_report {
+                conflicts(flag, "--no-report")?;
+            }
+        }
         if let Some(watermark) = &self.coverage_watermark {
             let flag = "--coverage-watermark";
             if subcommands_without_report {
@@ -418,6 +429,7 @@ impl ReportOptions {
                 failure_mode,
                 ignore_filename_regex,
                 object: _,
+                use_llvm_cov_argfile: _,
                 no_default_ignore_filename_regex,
                 show_instantiations,
                 include_examples,
@@ -1170,6 +1182,7 @@ impl Args {
                 Long("failure-mode") => parse_opt!(report.failure_mode),
                 Long("ignore-filename-regex") => parse_opt!(report.ignore_filename_regex),
                 Long("object") => parse_opt!(report.object),
+                Long("use-llvm-cov-argfile") => parse_flag!(report.use_llvm_cov_argfile),
                 Long(
                     flag @ ("no-default-ignore-filename-regex"
                     | "disable-default-ignore-filename-regex"),

@@ -89,6 +89,9 @@ OPTIONS:
         --object <PATH>
             Add an object file (binary) to the coverage report.
 
+        --use-llvm-cov-argfile
+            Pass object-file arguments to llvm-cov through an argument file
+
         --show-instantiations
             Show instantiations in report
 
