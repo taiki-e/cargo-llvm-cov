@@ -59,7 +59,14 @@ pub(crate) fn generate(cx: &Context<'_>) -> Result<()> {
         arg.push(argfile.path());
         vec![arg]
     } else {
-        object_files.into_iter().flat_map(|f| [OsString::from("-object"), f]).collect()
+        object_files
+            .into_iter()
+            .map(|f| {
+                let mut arg = OsString::from("-object=");
+                arg.push(f);
+                arg
+            })
+            .collect()
     };
 
     let ignore_filename_regex = ignore_filename_regex(cx, &object_args)?;
@@ -994,12 +1001,12 @@ fn llvm_cov_argfile(target_dir: &Path, object_files: &[OsString]) -> Result<Name
     // LLVM uses Windows quoting on Windows and GNU quoting elsewhere.
     for object in object_files {
         if cfg!(windows) {
-            writeln!(contents, "-object {}", escape::cmd(os_str_to_str(object)?.into()))?;
+            writeln!(contents, "-object={}", escape::cmd(os_str_to_str(object)?.into()))?;
             continue;
         }
 
         // Unix paths need not be UTF-8.
-        contents.extend_from_slice(b"-object \"");
+        contents.extend_from_slice(b"-object=\"");
         for &byte in object.as_encoded_bytes() {
             if matches!(byte, b'\\' | b'"') {
                 contents.push(b'\\');
@@ -1226,11 +1233,11 @@ mod tests {
 
         let contents = fs::read_to_string(file.path()).unwrap();
         let first =
-            if cfg!(windows) { r#"-object "C:\test file""# } else { r#"-object "C:\\test file""# };
+            if cfg!(windows) { r#"-object="C:\test file""# } else { r#"-object="C:\\test file""# };
         assert_eq!(contents.lines().collect::<Vec<_>>(), [
             first,
-            r#"-object "a\\\"b""#,
-            r#"-object "the end\\""#,
+            r#"-object="a\\\"b""#,
+            r#"-object="the end\\""#,
         ]);
     }
 
@@ -1254,7 +1261,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = OsString::from_vec(b"coverage\xFF".to_vec());
         let file = super::llvm_cov_argfile(dir.path(), &[path]).unwrap();
-        assert_eq!(fs::read(file.path()).unwrap(), b"-object \"coverage\xFF\"\n");
+        assert_eq!(fs::read(file.path()).unwrap(), b"-object=\"coverage\xFF\"\n");
     }
 
     #[test]

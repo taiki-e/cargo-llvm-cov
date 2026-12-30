@@ -331,34 +331,33 @@ fn report_use_llvm_cov_argfile() {
         .args(["--target", target, "--no-report", "--", "1"])
         .assert_success();
 
-    let target_dir = root.join("target/llvm-cov-target").join(target);
-    let bin = target_dir.join("debug/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
-    // Keep ^, %, and ! literal in both quoted and unquoted paths.
-    let quoted = "covered binary caf\u{e9}^%PATH%!TEMP!";
-    let unquoted = "covered^%PATH%!TEMP!";
-    fs::copy(&bin, root.join(quoted)).unwrap();
-    fs::copy(bin, root.join(unquoted)).unwrap();
-
-    let args = [
-        "--target",
-        target,
-        "--json",
-        "--summary-only",
-        "--fail-under-lines=0",
-        "--object",
-        quoted,
-        "--object",
-        unquoted,
-    ];
+    let args = ["--target", target, "--json", "--summary-only", "--fail-under-lines=0"];
     let expected = cargo_llvm_cov_in("report", root).args(args).assert_success();
-    expected.stdout_contains("\"totals\"");
+    expected.stdout_contains("main.rs");
 
-    cargo_llvm_cov_in("report", root)
-        .args(["--verbose", "--use-llvm-cov-argfile"])
-        .args(args)
-        .assert_success()
-        .stderr_contains("llvm-cov-objects-")
-        .stdout_eq(&expected.stdout);
+    // Move all binaries out of automatic discovery so each report needs its explicit object.
+    let debug = root.join("target/llvm-cov-target").join(target).join("debug");
+    fs::rename(debug, root.join("objects")).unwrap();
+    let bin = root.join("objects/bin_crate").with_extension(std::env::consts::EXE_EXTENSION);
+
+    // An object named @args must not expand the contents of args.
+    fs::write(root.join("args"), "--invalid-option").unwrap();
+    for name in ["@args", "covered binary caf\u{e9}^%PATH%!TEMP!", "covered^%PATH%!TEMP!"] {
+        fs::copy(&bin, root.join(name)).unwrap();
+        let object = format!("--object={name}");
+        cargo_llvm_cov_in("report", root)
+            .args(args)
+            .arg(&object)
+            .assert_success()
+            .stdout_eq(&expected.stdout);
+        cargo_llvm_cov_in("report", root)
+            .args(["--verbose", "--use-llvm-cov-argfile"])
+            .args(args)
+            .arg(&object)
+            .assert_success()
+            .stderr_contains("llvm-cov-objects-")
+            .stdout_eq(&expected.stdout);
+    }
 }
 
 // `--coverage-watermark` only changes the colors in the html report, so there is nothing stable
