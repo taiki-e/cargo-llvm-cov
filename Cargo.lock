@@ -365,9 +365,9 @@ dependencies = [
 
 [[package]]
 name = "taiki-e-test-helper"
-version = "0.2.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7720609e90c49d97a18bc9175e42a9bbf379475e576d65f28611feefa511418e"
+checksum = "e7bf5e6b913e7022ecbd33fdbb9b923f66071cae754dca1c4c6200e7c55639b5"
 
 [[package]]
 name = "tar"

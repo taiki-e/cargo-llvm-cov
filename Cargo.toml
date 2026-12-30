@@ -45,7 +45,7 @@ walkdir = "2.2.3"
 build-context = "0.1"
 fs-err = "3"
 tempfile = { version = "3", default-features = false }
-taiki-e-test-helper = { version = "0.2", features = ["cli", "doc", "git"] }
+taiki-e-test-helper = { version = "0.4", features = ["cli", "doc", "git"] }
 
 [lints]
 workspace = true

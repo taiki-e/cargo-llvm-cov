@@ -14,7 +14,7 @@ use std::{
 use build_context::RUSTC_MINOR_VERSION;
 use cargo_config2::{Config, Flags, ResolveOptions, cfg::TargetVendor};
 use fs_err as fs;
-use test_helper::cli::CommandExt as _;
+use test_helper::cli::CommandTestExt as _;
 
 use self::auxiliary::*;
 
