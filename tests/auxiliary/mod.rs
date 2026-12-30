@@ -12,7 +12,7 @@ use std::{
 };
 
 use fs_err as fs;
-use test_helper::cli::CommandExt as _;
+use test_helper::cli::CommandTestExt as _;
 
 pub(crate) fn fixtures_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))

@@ -20,6 +20,7 @@ This is a wrapper around rustc [`-C instrument-coverage`][instrument-coverage] a
   - [Basic usage](#basic-usage)
   - [Collect coverage from killed processes](#collect-coverage-from-killed-processes)
   - [Merge coverages generated under different test conditions](#merge-coverages-generated-under-different-test-conditions)
+    - [Merge coverage from nextest partitions on separate machines](#merge-coverage-from-nextest-partitions-on-separate-machines)
   - [Get coverage of C/C++ code linked to Rust library/binary](#get-coverage-of-cc-code-linked-to-rust-librarybinary)
   - [Get coverage of external tests](#get-coverage-of-external-tests)
   - [Get coverage of AFL fuzzers](#get-coverage-of-afl-fuzzers)
@@ -32,6 +33,7 @@ This is a wrapper around rustc [`-C instrument-coverage`][instrument-coverage] a
     - [GitHub Actions and Codecov](#github-actions-and-codecov)
     - [GitLab CI](#gitlab-ci)
   - [Display coverage in VS Code](#display-coverage-in-vs-code)
+  - [Collect coverage for selected tests](#collect-coverage-for-selected-tests)
   - [Environment variables](#environment-variables)
   - [Additional JSON information](#additional-json-information)
 - [Installation](#installation)
@@ -504,6 +506,33 @@ cargo llvm-cov report --lcov # generate report without tests
 > [!TIP]
 > To include coverage for doctests you also need to pass `--doctests` to `cargo llvm-cov report`.
 
+#### Merge coverage from nextest partitions on separate machines
+
+(See also [nextest documentation](https://nexte.st/docs/ci-features/partitioning/))
+
+Build the instrumented test binaries once and share the archive with subsequent jobs.
+
+```sh
+# Build job
+cargo llvm-cov nextest-archive --remap-path-prefix --archive-file tests.tar.zst
+```
+
+In each test job, download `tests.tar.zst` and set `SHARD` to its partition number (in this case, 1 or 2).
+Retries also contribute to execution counts, so this example disables them.
+
+```sh
+LLVM_PROFILE_FILE_NAME="shard-$SHARD-%p-%m.profraw" \
+  cargo llvm-cov nextest --no-report --archive-file tests.tar.zst \
+    --workspace-remap "$PWD" --partition "slice:$SHARD/2" --retries=0
+```
+
+Upload `target/llvm-cov-target/shard-$SHARD-*.profraw` from each job. In report job, download all these files into `target/llvm-cov-target/` and extract `tests.tar.zst` into there as well.
+
+```sh
+tar -xf tests.tar.zst -C target/llvm-cov-target
+cargo llvm-cov report --remap-path-prefix --nextest-archive-file tests.tar.zst --lcov
+```
+
 ### Get coverage of C/C++ code linked to Rust library/binary
 
 Set `CC`, `CXX`, `LLVM_COV`, and `LLVM_PROFDATA` environment variables to Clang/LLVM compatible with the LLVM version used in rustc, and run cargo-llvm-cov with `--include-ffi` flag.
@@ -760,6 +789,26 @@ cargo llvm-cov --lcov --output-path lcov.info
 ```
 
 You may need to click the "Watch" label in the bottom bar of VS Code to display coverage.
+
+### Collect coverage for selected tests
+
+When running tests via `cargo test` (the default), pass test name filters and other test binary options after `--`.
+
+For example, to generate an lcov report using the full test name `tests::test_add` as a filter, use `--exact`:
+
+```sh
+cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add --exact
+```
+
+To match test names containing `tests::test_add`, omit `--exact`:
+
+```sh
+cargo llvm-cov --lcov --output-path lcov.info -- tests::test_add
+```
+
+Test name filters apply to each selected test binary, and ignored tests are still skipped by default.
+
+These filters select which tests run, not which code appears in the coverage report. Code that is only exercised by skipped tests can still appear as uncovered.
 
 ### Environment variables
 

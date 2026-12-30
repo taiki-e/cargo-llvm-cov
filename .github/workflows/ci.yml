@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   tidy:
-    uses: taiki-e/github-actions/.github/workflows/tidy.yml@d5f44f5388e7b81733e9d2117de735eba19057d0 # 2026.12.19
+    uses: taiki-e/github-actions/.github/workflows/tidy.yml@a9c52336cfa695d0d15adbfbbcf38f6cd28f5de2 # 2026.12.21
     permissions:
       security-events: write # for github/codeql-action/*
     with:
@@ -41,20 +41,20 @@ jobs:
       docs: false
   codeql:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/codeql.yml@d5f44f5388e7b81733e9d2117de735eba19057d0 # 2026.12.19
+    uses: taiki-e/github-actions/.github/workflows/codeql.yml@a9c52336cfa695d0d15adbfbbcf38f6cd28f5de2 # 2026.12.21
     permissions:
       security-events: write # for github/codeql-action/*
     with:
       language: rust
   miri:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@d5f44f5388e7b81733e9d2117de735eba19057d0 # 2026.12.19
+    uses: taiki-e/github-actions/.github/workflows/rust-miri.yml@a9c52336cfa695d0d15adbfbbcf38f6cd28f5de2 # 2026.12.21
   msrv:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@d5f44f5388e7b81733e9d2117de735eba19057d0 # 2026.12.19
+    uses: taiki-e/github-actions/.github/workflows/rust-msrv.yml@a9c52336cfa695d0d15adbfbbcf38f6cd28f5de2 # 2026.12.21
   release-dry-run:
     needs: tidy
-    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@d5f44f5388e7b81733e9d2117de735eba19057d0 # 2026.12.19
+    uses: taiki-e/github-actions/.github/workflows/rust-release-dry-run.yml@a9c52336cfa695d0d15adbfbbcf38f6cd28f5de2 # 2026.12.21
 
   test:
     needs: tidy
@@ -133,7 +133,7 @@ jobs:
       - name: Test show-env --sh on bash
         run: |
           bash --version
-          if [[ "$(uname -s)" == 'Darwin' ]]; then
+          if [[ "${RUNNER_OS}" == macOS ]]; then
             # macOS's /bin/bash is too old.
             cargo llvm-cov show-env --sh > env.sh
             # shellcheck disable=SC1091
@@ -167,7 +167,7 @@ jobs:
           cargo llvm-cov report --fail-under-lines 57
         shell: sh
         working-directory: tests/fixtures/crates/bin_crate
-        if: startsWith(matrix.os, 'ubuntu') || matrix.os == '' || startsWith(matrix.os, 'macos')
+        if: runner.os != 'Windows'
       - name: Test show-env --pwsh on pwsh
         run: |
           Set-StrictMode -Version Latest
@@ -222,7 +222,7 @@ jobs:
           cargo llvm-cov report --fail-under-lines 57
         shell: cmd # zizmor: ignore[misfeature] used for compatibility testing
         working-directory: tests/fixtures/crates/bin_crate
-        if: startsWith(matrix.os, 'windows')
+        if: runner.os == 'Windows'
       - name: Install other shells (Ubuntu)
         run: |
           retry() {
@@ -241,17 +241,17 @@ jobs:
             <<<"deb [signed-by=/etc/apt/keyrings/fury-nushell.gpg] https://apt.fury.io/nushell/ /"
           retry sudo apt-get -o Acquire::Retries=10 -qq update
           retry sudo apt-get -o Acquire::Retries=10 -o Dpkg::Use-Pty=0 install -y --no-install-recommends csh fish nushell tcsh xonsh zsh
-        if: startsWith(matrix.os, 'ubuntu') || matrix.os == ''
+        if: runner.os == 'Linux'
       - name: Install other shells (macOS)
         run: |
           brew install fish nushell tcsh xonsh
-        if: startsWith(matrix.os, 'macos')
+        if: runner.os == 'macOS'
       - name: Install other shells (Windows)
         run: |
           C:/msys64/usr/bin/pacman -S --noconfirm fish tcsh zsh
           printf '%s\n' 'C:\msys64\usr\bin' >>"${GITHUB_PATH}"
         # TODO: C:/msys64/usr/bin/pacman: No such file or directory
-        if: startsWith(matrix.os, 'windows') && matrix.os != 'windows-11-arm'
+        if: runner.os == 'Windows' && matrix.os != 'windows-11-arm'
       - name: Test show-env --sh on zsh
         run: |
           set -eux
@@ -283,7 +283,7 @@ jobs:
           cargo llvm-cov report --fail-under-lines 57
         shell: bsd-csh {0} # zizmor: ignore[misfeature] used for compatibility testing
         working-directory: tests/fixtures/crates/bin_crate
-        if: startsWith(matrix.os, 'ubuntu') || matrix.os == ''
+        if: runner.os == 'Linux'
       - name: Test show-env --csh on tcsh
         run: |
           tcsh --version
@@ -324,7 +324,7 @@ jobs:
           cat -- /tmp/env.nu
         shell: nu {0} # zizmor: ignore[misfeature] used for compatibility testing
         working-directory: tests/fixtures/crates/bin_crate
-        if: (!startsWith(matrix.os, 'windows'))
+        if: runner.os != 'Windows'
       - name: Test show-env --nu
         run: |
           source /tmp/env.nu
@@ -339,7 +339,7 @@ jobs:
           cargo llvm-cov report --fail-under-lines 57
         shell: nu {0} # zizmor: ignore[misfeature] used for compatibility testing
         working-directory: tests/fixtures/crates/bin_crate
-        if: (!startsWith(matrix.os, 'windows'))
+        if: runner.os != 'Windows'
       - name: Test show-env --xonsh
         run: |
           cargo llvm-cov show-env --xonsh > env.xsh
@@ -355,7 +355,7 @@ jobs:
           cargo llvm-cov report --fail-under-lines 57
         shell: xonsh {0} # zizmor: ignore[misfeature] used for compatibility testing
         working-directory: tests/fixtures/crates/bin_crate
-        if: (!startsWith(matrix.os, 'windows'))
+        if: runner.os != 'Windows'
 
   # test-nextest:
   #   needs: tidy

@@ -14,7 +14,7 @@ use std::{
 use build_context::RUSTC_MINOR_VERSION;
 use cargo_config2::{Config, Flags, ResolveOptions, cfg::TargetVendor};
 use fs_err as fs;
-use test_helper::cli::CommandExt as _;
+use test_helper::cli::CommandTestExt as _;
 
 use self::auxiliary::*;
 
@@ -253,6 +253,50 @@ fn nextest_archive_host_and_target() {
     }
     // --target puts the proc macro and integration test in separate profile directories.
     test_nextest_archive("trybuild", &["--target", build_context::HOST], "50");
+}
+
+#[test]
+fn nextest_archive_partitions() {
+    if skip_nextest() {
+        return;
+    }
+    let report = test_project("real1");
+    let archive = report.path().join("tests.tar.zst");
+    {
+        let build = test_project("real1");
+        cargo_llvm_cov_in("nextest-archive", build.path())
+            .args(["--remap-path-prefix", "--archive-file"])
+            .arg(&archive)
+            .assert_success();
+    }
+
+    let target = report.path().join("target/llvm-cov-target");
+    fs::create_dir_all(&target).unwrap();
+    for shard in 1..=2 {
+        let worker = test_project("real1");
+        cargo_llvm_cov_in("nextest", worker.path())
+            .args(["--no-report", "--archive-file"])
+            .arg(&archive)
+            .arg("--workspace-remap")
+            .arg(worker.path())
+            .args(["--partition", &format!("slice:{shard}/2"), "--retries=0"])
+            .env("LLVM_PROFILE_FILE_NAME", format!("shard-{shard}-%p-%m.profraw"))
+            .assert_success();
+        for entry in fs::read_dir(worker.path().join("target/llvm-cov-target")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|ext| ext == "profraw") {
+                fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    let decoder =
+        ruzstd::decoding::StreamingDecoder::new(fs::File::open(&archive).unwrap()).unwrap();
+    tar::Archive::new(decoder).unpack(&target).unwrap();
+    cargo_llvm_cov_in("report", report.path())
+        .args(["--text", "--remap-path-prefix", "--nextest-archive-file"])
+        .arg(&archive)
+        .assert_success()
+        .stdout_contains("4|pub fn func(x: u32)");
 }
 
 #[test]
@@ -527,17 +571,22 @@ fn issue520() {
     let output_path = fixtures_dir().join("coverage-reports").join(model).join("report.txt");
     fs::create_dir_all(output_path.parent().unwrap()).unwrap();
     let expected = &fs::read_to_string(&output_path).unwrap_or_default();
-    cargo_llvm_cov("")
-        .args(["--color", "never", "--output-path"])
+    let mut cmd = cargo_llvm_cov("");
+    cmd.args(["--color", "never", "--output-path"])
         .arg(&output_path)
         .arg("--remap-path-prefix")
         .current_dir(workspace_root.path())
-        .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
-        .assert_success();
+        .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true");
+
+    if build_context::TARGET == build_context::HOST {
+        cmd.env_remove("CARGO_BUILD_TARGET");
+    }
+    cmd.assert_success();
 
     if build_context::TARGET != build_context::HOST {
         return;
     }
+
     let target_dir = workspace_root.path().join("target/llvm-cov-target");
     let mut build_script_out = None;
     let mut extra_binary = None;
@@ -589,6 +638,7 @@ fn issue520() {
             .arg("--remap-path-prefix")
             .env("RUSTFLAGS", "--cfg second_build")
             .env("CARGO_UNSTABLE_BUILD_DIR_NEW_LAYOUT", "true")
+            .env_remove("CARGO_BUILD_TARGET")
             .current_dir(workspace_root.path())
             .assert_success()
             .stderr_not_contains("out-aabb.exe")
