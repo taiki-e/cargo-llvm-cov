@@ -435,6 +435,23 @@ fn doctests() {
 }
 
 #[test]
+fn doctests_remap_path_prefix() {
+    if !build_context::RUSTC_NIGHTLY || RUSTC_MINOR_VERSION < 90 {
+        return;
+    }
+    let project = test_project("doctests");
+    let output = cargo_llvm_cov_in("test", project.path())
+        .args(["--doctests", "--remap-path-prefix", "--lcov"])
+        .assert_success();
+    let files: Vec<_> =
+        output.stdout.lines().filter_map(|line| line.strip_prefix("SF:")).map(Path::new).collect();
+    assert_eq!(files, [Path::new("src/lib.rs")]);
+    // TODO: On Windows, the persisted rust_out.exe is currently missing from the report.
+    #[cfg(not(windows))]
+    output.stdout_contains("DA:2,1");
+}
+
+#[test]
 fn trybuild() {
     if RUSTC_MINOR_VERSION < 88 {
         return; // 1.88 changed report generation
@@ -896,6 +913,19 @@ fn show_env() {
         .arg("--pwsh")
         .assert_failure()
         .stderr_contains("may not be used together with");
+}
+
+#[test]
+fn show_env_doctests_remap_path_prefix() {
+    if !build_context::RUSTC_NIGHTLY || RUSTC_MINOR_VERSION < 90 {
+        return;
+    }
+    let project = test_project("doctests");
+    let mut cmd = cargo_llvm_cov_in("show-env", project.path());
+    cmd.arg("--doctests").assert_success().stdout_not_contains("--remap-path-prefix");
+    let output = cmd.arg("--remap-path-prefix").assert_success();
+    let flags = output.stdout.lines().find(|line| line.contains("RUSTDOCFLAGS=")).unwrap();
+    assert!(flags.contains("--remap-path-prefix"), "{flags}");
 }
 
 #[test]

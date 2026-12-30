@@ -316,6 +316,20 @@ fn set_env(
             cx.ws.config.rustdocflags(&cx.ws.target_for_config)?.unwrap_or_default();
         {
             push_common_flags(cx, &mut rustdocflags);
+            // --doctest-build-arg was added in partway through 1.89-nightly.
+            // https://github.com/rust-lang/rust/pull/139863
+            let version = cx.ws.rustc_version.major_minor();
+            if cx.args.remap_path_prefix && version >= (1, 90) {
+                let prefix = format!("{}/=", cx.ws.metadata.workspace_root);
+                // rustdoc only started forwarding --remap-path-prefix to the
+                // doctest compiler in partway through 1.101-nightly.
+                // https://github.com/rust-lang/rust/pull/163956
+                if version <= (1, 101) {
+                    rustdocflags.push(format!("--doctest-build-arg=--remap-path-prefix={prefix}"));
+                }
+                rustdocflags.push("--remap-path-prefix");
+                rustdocflags.push(prefix);
+            }
             // flags needed for doctest coverage.
             // https://doc.rust-lang.org/nightly/rustc/instrument-coverage.html#including-doc-tests
             rustdocflags.push("-Z");
@@ -332,7 +346,7 @@ fn set_env(
             //
             // --merge-doctests is available since 1.94-nightly.
             // https://github.com/rust-lang/rust/pull/149565
-            if cx.ws.rustc_version.major_minor() >= (1, 94) {
+            if version >= (1, 94) {
                 rustdocflags.push("--merge-doctests=no");
             }
         }
