@@ -145,9 +145,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lcov2cobertura"
-version = "1.0.10"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e27fa1f534eedf25f44f5d37be5c2cc4fa035bdd656dee99feeec1531d51227a"
+checksum = "4442f09caa3f54e07b7c895ef5beae21ee49396286e203921097d28a53050c46"
 dependencies = [
  "anyhow",
  "quick-xml",
